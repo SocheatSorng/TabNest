@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::WindowId;
+use tabnest_core::layout::Place;
 use tabnest_core::recovery::{Identity, Record};
 use tabnest_win::tabs;
 use tabnest_win::taskbar::Taskbar;
@@ -69,6 +70,24 @@ impl Session {
     /// If the record can't be written. The window is then put back again at the end.
     pub fn release(&mut self, window: WindowId) -> io::Result<()> {
         repair_some(&mut self.record, &self.taskbar, |w| w == window)
+    }
+
+    /// Gives one window back at a place of its own, and stops caring for it.
+    ///
+    /// # Errors
+    /// If the taskbar can't be reached or the record can't be written. The window then stays in
+    /// care, and is put back at the end.
+    pub fn move_out(&mut self, window: &Identity, to: Place) -> io::Result<()> {
+        tabs::put_back(window, to);
+        self.taskbar.add(window.window).map_err(io::Error::other)?;
+        self.forget(window.window)
+    }
+
+    /// Where a window was before `TabNest` moved it, or else where it is.
+    #[must_use]
+    pub fn old_place(&self, window: WindowId) -> Option<Place> {
+        let entry = self.record.find(window)?;
+        entry.before.or_else(|| tabs::place(window))
     }
 
     /// Stops caring for a window that has closed.

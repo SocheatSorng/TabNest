@@ -10,7 +10,7 @@ use tabnest_core::recovery::Identity;
 use tabnest_win::com::Com;
 use tabnest_win::explorer::{ExplorerWindow, open_windows};
 use tabnest_win::tabs;
-use tabnest_win::test_hooks;
+use tabnest_win::test_hooks::{self, Button};
 
 pub const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -33,6 +33,19 @@ pub fn wait_for<T>(mut check: impl FnMut() -> Option<T>) -> Option<T> {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Right-clicks a strip and chooses the menu item with this letter. Call right after
+/// `Shortcut::press`, as for any click.
+///
+/// # Errors
+/// If the strip is gone or no menu appears.
+pub fn choose(process: u32, x: u16, letter: char) -> Result<(), String> {
+    test_hooks::click_strip(process, x, Button::Right).map_err(|e| e.to_string())?;
+    wait_for(|| test_hooks::has_menu(process).then_some(())).ok_or("no menu appeared")?;
+    test_hooks::type_in_menu(process, letter).map_err(|e| e.to_string())?;
+    let gone = wait_for(|| (!test_hooks::has_menu(process)).then_some(()));
+    gone.ok_or_else(|| "the menu stayed open".into())
 }
 
 /// An Explorer window this test opened, on its own temporary folder. Closed when dropped.

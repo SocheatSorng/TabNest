@@ -6,6 +6,7 @@ pub mod com;
 pub mod events;
 pub mod explorer;
 pub mod launch;
+mod menu;
 mod shortcuts;
 pub mod strip;
 pub mod tabs;

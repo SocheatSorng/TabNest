@@ -45,6 +45,11 @@ Results so far (2026-12-29, real Explorer windows, release build):
 - Task 4 also showed a new tab that had the focus but lay behind the old one, when both ran in the main
   Explorer process. TabNest now checks the order each time and corrects it.
 - Task 5: a switch takes 22 to 150 ms. The shortcuts are given back within 4 ms.
+- Task 6: a tab that moves out goes back to where it was before it became a tab, at its normal size. If
+  that is where the tabs are, it lands a little lower to the right, so both can be seen.
+- Task 6 also showed that Explorer gives a window the focus when it maximizes it, and drops the focus of
+  a window it is still restoring. So TabNest waits until both windows are done, at most a moment, before
+  it gives the moved tab the focus. Before that, about one move in ten left the focus elsewhere.
 
 Checkpoints with the owner: after task 5 (a first try with **+**, **×** and shortcuts) and after task 8
 (continue, change or stop).

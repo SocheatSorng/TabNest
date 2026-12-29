@@ -14,13 +14,13 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::WindowId;
 use tabnest_core::recovery::Identity;
-use tabnest_e2e::kit::{DataFolder, TestWindow, wait_for};
+use tabnest_e2e::kit::{DataFolder, TestWindow, choose, wait_for};
 use tabnest_win::com::Com;
 use tabnest_win::tabs;
 use tabnest_win::taskbar::Taskbar;
 use tabnest_win::test_hooks::{
-    Button, Shortcut, announce_taskbar, click_strip, close, explorer_windows_on_taskbar,
-    files_are_being_moved, shell_process, strip_of,
+    Shortcut, announce_taskbar, close, explorer_windows_on_taskbar, files_are_being_moved,
+    shell_process, strip_of,
 };
 use tabnest_win::titlebar::state;
 
@@ -153,7 +153,7 @@ fn strips_survive_an_explorer_restart() {
 
     let shortcut = Shortcut::register().unwrap();
     assert!((0..3).any(|_| shortcut.press()));
-    click_strip(survivor.0.id(), 5, Button::Right).unwrap();
+    choose(survivor.0.id(), 5, 'q').unwrap();
     let ended = wait_for(|| survivor.0.try_wait().unwrap());
     assert!(ended.is_some_and(|s| s.success()), "ended: {ended:?}");
     let normal = settled_taskbar(&com);

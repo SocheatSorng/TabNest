@@ -1,6 +1,7 @@
 //! Recognises Explorer's windows, and lines them up as tabs.
 
 use crate::explorer::{handle, is_explorer};
+use std::time::Duration;
 use tabnest_core::explorer::WindowId;
 use tabnest_core::layout::{Area, Place, Shown};
 use tabnest_core::recovery::Identity;
@@ -10,10 +11,11 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GW_HWNDPREV, GetWindow, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
-    HWND_BOTTOM, HWND_TOP, PostMessageW, SHOW_WINDOW_CMD, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
-    SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPlacement, SetWindowPos,
-    ShowWindowAsync, WINDOWPLACEMENT, WM_CLOSE, WPF_ASYNCWINDOWPLACEMENT,
+    HWND_BOTTOM, HWND_TOP, PostMessageW, SHOW_WINDOW_CMD, SMTO_ABORTIFHUNG, SW_SHOWMAXIMIZED,
+    SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow,
+    SetWindowPlacement, SetWindowPos, ShowWindowAsync, WINDOWPLACEMENT, WM_CLOSE, WM_NULL,
+    WPF_ASYNCWINDOWPLACEMENT,
 };
 
 /// What tells this Explorer window from any other. `None` if it isn't an Explorer window.
@@ -258,6 +260,26 @@ pub fn close(recorded: &Identity) -> bool {
     let window = Some(handle(recorded.window));
     // SAFETY: a posted WM_CLOSE carries no pointers.
     unsafe { PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
+}
+
+/// Waits until a window has finished what it is doing, but never longer than `patience`.
+pub fn wait_until_done(recorded: &Identity, patience: Duration) {
+    if !still_exists(recorded) {
+        return;
+    }
+    let patience = u32::try_from(patience.as_millis()).unwrap_or_default();
+    // SAFETY: an empty message without pointers. It gives up on a stuck window.
+    let _ = unsafe {
+        SendMessageTimeoutW(
+            handle(recorded.window),
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            patience,
+            None,
+        )
+    };
 }
 
 /// Gives a window the focus and brings it to the front.

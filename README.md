@@ -40,7 +40,8 @@ There is no installer yet. It comes in phase 4.
 | Open a tab | **+** or Ctrl+T, or open any folder |
 | Close a tab | **×**, a middle-click or Ctrl+W |
 | Switch tabs | A click, Ctrl+Tab, Ctrl+Shift+Tab, or Ctrl+1 to Ctrl+8. Ctrl+9 is the last tab |
-| Stop TabNest | Right-click the strip, or press Ctrl+C in the terminal |
+| See two folders side by side | Right-click a tab, then **Move to its own window** |
+| Stop TabNest | Right-click a tab, then **Quit TabNest**, or press Ctrl+C in the terminal |
 
 When TabNest stops, every folder is a normal window again. The shortcuts belong to TabNest only while a
 tab has the focus.

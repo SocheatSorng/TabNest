@@ -12,7 +12,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::{Signal, WindowId};
 use tabnest_core::layout::{self, Area, Place};
-use tabnest_e2e::kit::{DataFolder, TestWindow, repeats, wait_for};
+use tabnest_e2e::kit::{DataFolder, TestWindow, choose, repeats, wait_for};
 use tabnest_win::com::Com;
 use tabnest_win::events::Watcher;
 use tabnest_win::explorer::{ask_if_folder, is_explorer};
@@ -37,7 +37,7 @@ impl Drop for Host {
             println!("TabNest ended before this: {:?}", self.0.try_wait());
         }
         // Ended normally after a failure, it still prints what happened last.
-        if std::thread::panicking() && click_strip(self.0.id(), 5, Button::Right).is_ok() {
+        if std::thread::panicking() && choose(self.0.id(), 5, 'q').is_ok() {
             wait_for(|| self.0.try_wait().ok()?);
         }
         let _ = self.0.kill();
@@ -142,6 +142,11 @@ impl Host {
 
     fn dpi(&self) -> i32 {
         dpi(strip_of(self.0.id()).unwrap().0)
+    }
+
+    fn choose(&self, shortcut: &Shortcut, x: u16, letter: char) {
+        assert!((0..3).any(|_| shortcut.press()));
+        choose(self.0.id(), x, letter).unwrap();
     }
 
     fn click(&self, shortcut: &Shortcut, x: u16, button: Button) {
@@ -277,12 +282,12 @@ fn everything_stays_lined_up() {
     assert!(back.is_some(), "after a crash: {:?}, not {old:?}", places());
     soon("all buttons back", || on_taskbar() == before + 3);
 
-    // Closing the active tab hands over to its neighbour, then a right-click ends normally.
+    // Closing the active tab hands over to its neighbour, then the menu ends it normally.
     let mut host = Host::start(&data, &ids);
     soon("grouped again", || host.strip_is_on(a.id) && together());
     a.close().unwrap();
     soon("the next tab takes over", || host.strip_is_on(b.id));
-    host.click(&shortcut, 5, Button::Right);
+    host.choose(&shortcut, 5, 'q');
     assert!(host.0.wait().unwrap().success());
     soon("the rest in their old places", || {
         [b, c].map(|w| tabs::place(w.id).unwrap()) == [old[1], old[2]]
@@ -691,6 +696,111 @@ fn shortcuts_switch_tabs_and_belong_to_them_only() {
         let maximized = matches!(state(ids[0]), Some(State::Maximized(_)));
         focused() == ids[0] && maximized && host.strip_is_on(ids[0])
     });
+}
+
+#[test]
+fn the_menu_moves_a_tab_out_closes_one_and_quits() {
+    let com = Com::start().unwrap();
+    let before = settled_taskbar(&com);
+    let windows = [(); 3].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    // The second one opened right where the tabs will be, the third somewhere else.
+    for (window, at) in windows.iter().zip([60, 60, 240]) {
+        window.move_to(at, 60).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("menu").unwrap();
+    let mut host = Host::start(&data, &ids);
+    soon("grouped", || {
+        host.strip_is_on(ids[0]) && state(ids[0]) == state(ids[2])
+    });
+    let left = |w: WindowId| match state(w) {
+        Some(State::Normal(at)) => at.left,
+        _ => i32::MIN,
+    };
+
+    // A menu closed without a choice changes nothing and gives the focus back.
+    host.click_tab(&shortcut, 0, 3);
+    soon("the first tab has the focus", || focused() == ids[0]);
+    let x = host.tab(1, 3).0 + 15;
+    host.choose(&shortcut, x, '\u{1b}');
+    soon("the focus is back", || focused() == ids[0]);
+    assert!(host.strip_is_on(ids[0]) && ids.iter().all(|w| is_explorer(*w)));
+
+    host.choose(&shortcut, x, 'm');
+    let out = || [focused() == ids[1], in_front(ids[1]), left(ids[1]) == 100];
+    assert!(
+        wait_for(|| (out() == [true; 3]).then_some(())).is_some(),
+        "moved out: focus, front, place: {:?}; {:?}, tabs {:?}",
+        out(),
+        state(ids[1]),
+        state(ids[0])
+    );
+    soon("two taskbar buttons", || {
+        explorer_windows_on_taskbar(&com) == Ok(before + 2)
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(left(ids[0]), 60, "the tabs moved");
+    assert!(host.strip_is_on(ids[0]) && !is_claimed(false, T));
+
+    // It stays a normal window, also after it was away for a while.
+    let own = windows[1].identity().unwrap();
+    tabs::minimize(&own);
+    soon("minimized alone", || {
+        state(ids[1]) == Some(State::Minimized) && left(ids[0]) == 60
+    });
+    tabs::restore(&own);
+    soon("back", || left(ids[1]) == 100);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(explorer_windows_on_taskbar(&com), Ok(before + 2));
+
+    // The active one, maximized, goes back to where it was. The other tab takes over, maximized.
+    host.click_tab(&shortcut, 1, 2);
+    soon("the third tab is active", || {
+        focused() == ids[2] && host.strip_is_on(ids[2])
+    });
+    tabs::maximize(&windows[2].identity().unwrap());
+    soon("maximized", || {
+        matches!(state(ids[2]), Some(State::Maximized(_))) && host.strip_is_on(ids[2])
+    });
+    let x = host.tab(1, 2).0 + 15;
+    host.choose(&shortcut, x, 'm');
+    let back = || [focused() == ids[2], left(ids[2]) == 240];
+    assert!(
+        wait_for(|| (back() == [true; 2]).then_some(())).is_some(),
+        "the third: focus, place: {:?}; front {:?} of {ids:?}, strip {:?}; {:?}, tabs {:?}",
+        back(),
+        focused(),
+        host.strip(),
+        state(ids[2]),
+        state(ids[0])
+    );
+    soon("the first took over", || {
+        matches!(state(ids[0]), Some(State::Maximized(_)))
+            && host.strip_is_on(ids[0])
+            && host.has_tabs(1)
+    });
+    soon("three buttons", || {
+        explorer_windows_on_taskbar(&com) == Ok(before + 3)
+    });
+
+    host.choose(&shortcut, 15, 'c');
+    soon("the first closed", || {
+        !is_explorer(ids[0]) && host.strip().is_none()
+    });
+    assert!(
+        is_explorer(ids[1]) && is_explorer(ids[2]),
+        "another one closed"
+    );
+
+    let next = TestWindow::open(&com).unwrap();
+    soon("a new folder still becomes a tab", || {
+        host.strip_is_on(next.id)
+    });
+    host.choose(&shortcut, 15, 'q');
+    assert!(host.0.wait().unwrap().success());
+    assert!(is_explorer(next.id), "quitting closed a folder");
 }
 
 /// Only opens Explorer's default folder and looks at it. No strip is running.

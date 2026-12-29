@@ -27,9 +27,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GW_HWNDNEXT, GetAncestor, GetForegroundWindow, GetMessageW, GetShellWindow,
     GetTopWindow, GetWindow, GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE,
     PeekMessageW, PostMessageW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, WM_CLOSE, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT, WM_RBUTTONUP, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
-    WindowFromPoint,
+    SetForegroundWindow, SetWindowPos, WM_CHAR, WM_CLOSE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT, WM_RBUTTONUP, WS_EX_TOOLWINDOW, WS_POPUP,
+    WS_VISIBLE, WindowFromPoint,
 };
 use windows::core::{BSTR, Interface, Result, w};
 
@@ -323,6 +323,41 @@ pub fn click_strip(process: u32, x: u16, button: Button) -> Result<()> {
         unsafe { PostMessageW(Some(handle(strip)), *message, WPARAM(0), point) }?;
     }
     Ok(())
+}
+
+/// Whether a process shows a right-click menu.
+#[must_use]
+pub fn has_menu(process: u32) -> bool {
+    let mut last = None;
+    // SAFETY: a plain window number and fixed text. The search ends with an error.
+    while let Ok(window) = unsafe { FindWindowExW(None, last, w!("#32768"), None) } {
+        let mut owner = 0;
+        // SAFETY: `owner` is a live out-pointer.
+        unsafe { GetWindowThreadProcessId(window, Some(&raw mut owner)) };
+        // SAFETY: takes a plain window number.
+        if owner == process && unsafe { IsWindowVisible(window) }.as_bool() {
+            return true;
+        }
+        last = Some(window);
+    }
+    false
+}
+
+/// Types a letter, or Escape, into a strip's open menu only, never into whatever has the focus.
+///
+/// # Errors
+/// If the strip is gone.
+pub fn type_in_menu(process: u32, letter: char) -> Result<()> {
+    let (strip, _) = strip_of(process).ok_or(E_INVALIDARG)?;
+    // Escape is a key without a letter, and has the same number as both.
+    let message = if letter == '\u{1b}' {
+        WM_KEYDOWN
+    } else {
+        WM_CHAR
+    };
+    let letter = WPARAM(usize::try_from(u32::from(letter)).unwrap_or(0));
+    // SAFETY: the message carries only a letter.
+    unsafe { PostMessageW(Some(handle(strip)), message, letter, LPARAM(0)) }
 }
 
 /// Shows another folder in the same window.

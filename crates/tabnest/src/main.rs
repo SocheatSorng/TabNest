@@ -66,7 +66,7 @@ fn try_tabs() -> std::io::Result<()> {
         "Open folder windows grouped: {}. Folders you open now join them.",
         windows.len()
     );
-    println!("To stop, right-click the tab strip, or press Ctrl+C here.");
+    println!("To stop, right-click a tab and choose Quit TabNest, or press Ctrl+C here.");
     let folder = std::path::Path::new(&data).join("TabNest");
     let mut history = tabnest_core::history::History::default();
     let open_new = tabnest_win::launch::open_default_folder;

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use tabnest_core::explorer::{Change, Signal, Tracker, WindowId};
 use tabnest_core::group::{Closed, Group};
 use tabnest_core::history::History;
-use tabnest_core::layout::{self, Area};
+use tabnest_core::layout::{self, Area, Place, Shown};
 use tabnest_core::recovery::Identity;
 use tabnest_win::events::Watcher;
 use tabnest_win::explorer::{ask_if_folder, is_explorer};
@@ -30,11 +30,13 @@ const MINIMIZING: Duration = Duration::from_millis(500);
 const OPENING: Duration = Duration::from_secs(3);
 /// How long a new tab may take to reach the group before the group goes to it instead.
 const ARRIVING: Duration = Duration::from_secs(1);
-/// How often to look for that answer. Only used while a window is opening.
+/// How long to keep an eye on a tab that has just moved out.
+const SETTLING: Duration = Duration::from_secs(1);
+/// How often to look for that answer. Only used while a window is opening or has just moved out.
 const SOON: Duration = Duration::from_millis(5);
 
-/// Groups `windows`, if any, and every folder opened later. Runs until the strip is right-clicked, also
-/// while no folder is open. `open_new` opens the window for a new tab.
+/// Groups `windows`, if any, and every folder opened later. Runs until the user quits, also while no
+/// folder is open. `open_new` opens the window for a new tab.
 ///
 /// `history` holds the last events, to explain it if something goes wrong.
 ///
@@ -62,6 +64,7 @@ pub fn run(
         opening: HashMap::new(),
         arriving: None,
         calm: false,
+        moved_out: None,
         open_new,
         history,
     };
@@ -73,7 +76,11 @@ pub fn run(
     loop {
         // Everything heard is handled first and drawn once, so a fast drag can't pile up work.
         let mut stale = false;
-        let heard = watcher.wait(if app.opening.is_empty() { IDLE } else { SOON });
+        let heard = watcher.wait(if app.opening.is_empty() && app.moved_out.is_none() {
+            IDLE
+        } else {
+            SOON
+        });
         if heard.iter().any(|(_, signal)| *signal == Signal::Focused) {
             // First, so another program gets its keys back as soon as it has the focus.
             app.claim_shortcuts();
@@ -101,13 +108,20 @@ pub fn run(
             stale = true;
         }
         for ask in app.strip.asks() {
+            let ask = match ask {
+                Ask::Menu(tab, x, y) => app.strip.menu(tab, x, y),
+                other => Some(other),
+            };
+            // The menu may have been open for a while.
+            stale = true;
+            let Some(ask) = ask else { continue };
             if ask == Ask::Stop {
                 app.history.note("asked to stop", 0);
                 return Ok(());
             }
             app.answer(ask);
-            stale = true;
         }
+        app.uncover_moved_out();
         new_taskbar |= app.strip.taskbar_is_new();
         if new_taskbar && app.session.reconnect_taskbar().is_ok() {
             // A new taskbar gives every window a button again.
@@ -141,6 +155,8 @@ struct App<'a> {
     arriving: Option<(WindowId, State, Instant)>,
     /// Nothing is happening, so there is time to ask Explorer things.
     calm: bool,
+    /// The last tab that got its own window, and when.
+    moved_out: Option<(Identity, Instant)>,
     open_new: &'a dyn Fn() -> io::Result<()>,
     history: &'a mut History,
 }
@@ -228,7 +244,88 @@ impl App<'_> {
                 let event = if opened { "new tab" } else { "new tab failed" };
                 self.history.note(event, 0);
             }
-            Ask::Close(_) | Ask::Stop => {}
+            Ask::MoveOut(window) => self.move_out(window),
+            Ask::Close(_) | Ask::Menu(..) | Ask::Stop => {}
+        }
+    }
+
+    /// Makes a tab a normal window again, in front of the others. It is known already, so it doesn't
+    /// become a tab a second time.
+    fn move_out(&mut self, window: WindowId) {
+        let group = self.group.active().and_then(tabs::place);
+        let (Some(tab), Some(before), Some(group)) = (
+            self.session
+                .find(window)
+                .filter(|_| self.group.contains(window)),
+            self.session.old_place(window),
+            group,
+        ) else {
+            // The menu had the focus, so something has to get it.
+            if let Some(active) = self.group.active() {
+                self.focus(active);
+            }
+            return;
+        };
+        self.opening.remove(&window);
+        if let Closed::Next(next) = self.group.close(window) {
+            self.match_state(next, window, tabs::place_behind);
+        }
+        // At its normal size, because a maximized one would hide the tabs.
+        let to = Place {
+            shown: Shown::Normal,
+            area: layout::own_place(before.area, group.area, titlebar::dpi(window)),
+        };
+        let moved = self.session.move_out(&tab, to).is_ok();
+        let event = if moved {
+            "moved out"
+        } else {
+            "moved out badly"
+        };
+        self.history.note(event, window.0);
+        self.settle();
+        self.wait_for_both(&tab, to.area);
+        // Refused only if the user has just clicked elsewhere, and then their click should win.
+        let _ = tabs::focus(&tab);
+        self.moved_out = Some((tab, Instant::now()));
+    }
+
+    /// Waits a moment until the tab that moved out and the one that took over are in place.
+    ///
+    /// Explorer gives a window the focus when it maximizes it, and drops the focus of a window it is
+    /// still restoring. Either could undo the focus we are about to give.
+    fn wait_for_both(&self, moved: &Identity, area: Area) {
+        let start = Instant::now();
+        let there = Some(State::Normal(area));
+        while titlebar::state(moved.window) != there && start.elapsed() < CATCH_UP {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let active = self.group.active().and_then(|w| self.session.find(w));
+        for window in active.iter().chain([moved]) {
+            tabs::wait_until_done(window, CATCH_UP);
+        }
+    }
+
+    /// For a moment after a tab moved out, makes sure that it gets the focus and isn't left behind the
+    /// tabs. While Explorer is still restoring the window, the focus can fall back to the strip.
+    fn uncover_moved_out(&mut self) {
+        let Some((tab, since)) = &self.moved_out else {
+            return;
+        };
+        if since.elapsed() > SETTLING {
+            self.moved_out = None;
+            return;
+        }
+        if self.strip.has_focus() {
+            self.history.note("strip had the focus", tab.window.0);
+            let _ = tabs::focus(tab);
+        }
+        let covered = || {
+            let above = tabs::in_front_of(tab.window);
+            above.into_iter().any(|w| self.group.contains(w))
+        };
+        if titlebar::in_front() == tab.window && covered() {
+            self.history.note("own window covered", tab.window.0);
+            tabs::raise(tab);
         }
     }
 

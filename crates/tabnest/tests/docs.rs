@@ -63,6 +63,15 @@ fn guides_run_the_same_checks_as_the_build_and_ci() {
 }
 
 #[test]
+fn menu_items_in_the_readme_exist() {
+    let menu = read("crates/tabnest-win/src/menu.rs").replace('&', "");
+    for item in ["Move to its own window", "Quit TabNest"] {
+        assert!(read("README.md").contains(&format!("**{item}**")), "{item}");
+        assert!(menu.contains(&format!("\"{item}\"")), "{item}");
+    }
+}
+
+#[test]
 fn readme_names_the_supported_windows_build() {
     let build = tabnest_core::support::SUPPORTED_BUILD.to_string();
     assert!(read("README.md").contains(&build));

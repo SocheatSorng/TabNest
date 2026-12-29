@@ -9,12 +9,13 @@ use std::sync::OnceLock;
 use tabnest_core::explorer::WindowId;
 use tabnest_core::group::Pick;
 use tabnest_core::layout::{Area, Spot, cross, plus, scaled, spot_at, tabs};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush,
-    DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FillRect, HDC, InvalidateRect,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CreateFontW,
+    CreateSolidBrush, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FillRect, HDC,
+    InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor,
+    TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
@@ -46,7 +47,10 @@ pub enum Ask {
     New,
     /// A shortcut for another tab.
     Pick(Pick),
-    /// A right-click, which stops the rough version.
+    /// A right-click at this point of the screen, on a tab or on the rest of the strip.
+    Menu(Option<WindowId>, i32, i32),
+    /// The tab becomes a normal window again.
+    MoveOut(WindowId),
     Stop,
 }
 
@@ -102,8 +106,13 @@ impl Shared {
 
     /// What the middle button does at a point.
     fn middle(&self, point: LPARAM) -> Option<Ask> {
+        self.tab_at(point).map(Ask::Close)
+    }
+
+    /// The tab at a point, also on its ×.
+    fn tab_at(&self, point: LPARAM) -> Option<WindowId> {
         match self.spot(point)? {
-            Spot::Tab(index) | Spot::Cross(index) => self.window(index).map(Ask::Close),
+            Spot::Tab(index) | Spot::Cross(index) => self.window(index),
             Spot::Plus => None,
         }
     }
@@ -243,6 +252,18 @@ impl Strip {
         SHARED.with_borrow_mut(|shared| std::mem::take(&mut shared.asks))
     }
 
+    /// Whether the strip has the focus. It only should while its menu is open.
+    #[must_use]
+    pub fn has_focus(&self) -> bool {
+        crate::titlebar::in_front() == WindowId(self.window.0 as isize)
+    }
+
+    /// Shows the right-click menu and waits for a choice.
+    #[must_use]
+    pub fn menu(&self, tab: Option<WindowId>, x: i32, y: i32) -> Option<Ask> {
+        crate::menu::choose(self.window, tab, x, y)
+    }
+
     /// Claims the tab shortcuts, or gives them back to other programs.
     pub fn claim_shortcuts(&mut self, wanted: bool) {
         if wanted {
@@ -301,7 +322,16 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
             let front = crate::titlebar::in_front();
             SHARED.with_borrow_mut(|shared| shared.shortcut(w.0, front));
         }
-        WM_RBUTTONUP => SHARED.with_borrow_mut(|shared| shared.asks.push(Ask::Stop)),
+        WM_RBUTTONUP => {
+            let (x, y) = position(l);
+            let mut point = POINT { x, y };
+            // SAFETY: our own live window and a live point.
+            let _ = unsafe { ClientToScreen(window, &raw mut point) };
+            SHARED.with_borrow_mut(|shared| {
+                let ask = Ask::Menu(shared.tab_at(l), point.x, point.y);
+                shared.asks.push(ask);
+            });
+        }
         other if other != 0 && other == taskbar_message() => {
             SHARED.with_borrow_mut(|shared| shared.new_taskbar = true);
         }

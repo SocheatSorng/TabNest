@@ -27,6 +27,25 @@ pub struct Place {
 
 /// The display's scale at 100%.
 pub const NORMAL_DPI: i32 = 96;
+/// How far a window that leaves the tabs must be from them, so both can be seen.
+const APART: i32 = 40;
+
+/// Where a tab goes when it gets its own window: where it was before it became a tab, but never
+/// exactly on top of the others.
+#[must_use]
+pub fn own_place(before: Area, group: Area, dpi: i32) -> Area {
+    let apart = scaled(APART, dpi);
+    let near = |a: i32, b: i32| (a - b).abs() < apart;
+    if !near(before.left, group.left) || !near(before.top, group.top) {
+        return before;
+    }
+    Area {
+        left: group.left + apart,
+        top: group.top + apart,
+        ..before
+    }
+}
+
 const WIDEST_TAB: i32 = 200;
 /// The **+** button.
 const PLUS: i32 = 30;
@@ -115,6 +134,18 @@ mod tests {
             top: 5,
             width,
             height: 30,
+        }
+    }
+
+    #[test]
+    fn a_tab_that_leaves_never_covers_the_others_exactly() {
+        let group = free(700);
+        let elsewhere = Area { left: 400, ..group };
+        assert_eq!(own_place(elsewhere, group, 96), elsewhere);
+        for left in [100, 90, 139] {
+            let moved = own_place(Area { left, ..group }, group, 96);
+            assert_eq!((moved.left, moved.top), (140, 45), "from {left}");
+            assert_eq!((moved.width, moved.height), (group.width, group.height));
         }
     }
 
