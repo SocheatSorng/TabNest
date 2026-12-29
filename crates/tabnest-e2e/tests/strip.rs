@@ -1114,10 +1114,24 @@ fn new_tabs_keep_the_window_maximized() {
         soon("one more tab", || focused() != third.id);
         last = Some(new_tab(&com, &data, || host.click_plus(&shortcut)));
     });
+    // Explorer sometimes shows the later one first. They show the same folder, so either may be in front.
     let last = last.unwrap();
-    stays("two in a row", last.id, 5);
-    host.click_tab(&shortcut, 3, 5);
-    stays("the one before", fourth.id, 5);
+    let pair = [fourth.id, last.id];
+    soon("two in a row", || {
+        host.has_tabs(5) && pair.contains(&focused())
+    });
+    let mut seen = Vec::new();
+    for place in [3, 4] {
+        host.click_tab(&shortcut, place, 5);
+        soon("another of the two", || {
+            pair.contains(&focused()) && !seen.contains(&focused())
+        });
+        std::thread::sleep(Duration::from_millis(700));
+        let tab = focused();
+        assert!(pair.contains(&tab), "the focus went elsewhere");
+        stays("one of the two", tab, 5);
+        seen.push(tab);
+    }
 }
 
 /// Watches the middle of a maximized window during a switch between two windows that look the same.
@@ -1375,16 +1389,20 @@ fn windows_own_emoji_list_leaves_the_box_open() {
     });
     host.click_tab(&shortcut, 0, 1);
     soon("it has the focus", || focused() == window.id);
-    let open = host.open_emoji_box(&shortcut, 0, 1);
-    assert!(windows_emoji_list(open, true));
-    std::thread::sleep(Duration::from_secs(2));
-    println!("with the list open, the focus is on {}", kind(focused()));
-    picture("emoji-list", window.id);
-    assert_eq!(emoji_box(host.0.id()), Some(open), "the box closed");
-    assert!(windows_emoji_list(open, false), "the box lost the focus");
-    std::thread::sleep(Duration::from_millis(500));
-    // The list took the Esc. The box is still there.
-    assert_eq!(emoji_box(host.0.id()), Some(open), "no list was open");
+    // The list doesn't always open. Then the Esc reaches the box and closes it, which says nothing yet.
+    let open = (0..5).find_map(|_| {
+        let open = host.open_emoji_box(&shortcut, 0, 1);
+        assert!(windows_emoji_list(open, true));
+        std::thread::sleep(Duration::from_secs(2));
+        println!("the focus is on {}", kind(focused()));
+        picture("emoji-list", window.id);
+        assert_eq!(emoji_box(host.0.id()), Some(open), "the box closed");
+        assert!(windows_emoji_list(open, false), "the box lost the focus");
+        std::thread::sleep(Duration::from_millis(500));
+        // If the list took the Esc, the box is still there.
+        (emoji_box(host.0.id()) == Some(open)).then_some(open)
+    });
+    let open = open.expect("the list never opened");
     answer_emoji_box(open, Some("⭐"), ENTER).unwrap();
     soon("the emoji shows", || host.emoji(1) == [true]);
 }

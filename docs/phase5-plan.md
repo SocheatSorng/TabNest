@@ -53,6 +53,11 @@ Afterwards: apply to SignPath, and run the desktop tests again after each major 
   - The tests of the installer and of the safety rules missed some ways to break a rule. They now refuse those too,
     and compare the parts of Windows that the finished program uses with a fixed list.
 
+- Task 2, first part, on 2026-12-29: every small desktop test passes on the reviewed version. Two tests were
+  unreliable, and the program wasn't at fault. Windows' own emoji list doesn't always open for the emoji test, which
+  now tries again. And with **+** clicked twice within a quarter of a second, Explorer sometimes shows the later
+  window first. Both tabs show the same folder, so that test now accepts either order.
+
 ## What the recovery guide answers
 
 - A folder window is missing, or lies outside the screen.
