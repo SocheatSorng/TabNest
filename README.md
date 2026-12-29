@@ -2,6 +2,8 @@
 
 Windows 11-style tabs for the real Windows 10 File Explorer.
 
+![The tabs in light and dark mode, one of them with an emoji](docs/tabs.png)
+
 **Status: early development.** Tabs open, close, switch and can be dragged, and folders you open become
 tabs. An icon beside the clock pauses it and holds the settings. There is no public release yet. The plan is in the [spec](docs/spec.md).
 
@@ -95,6 +97,15 @@ tab has the focus.
 The preview you get by pointing at the taskbar button, and the pictures in Alt+Tab, show the folder without
 its tabs. All tabs are still open.
 
+Tested on one PC with two displays, on Windows 10 22H2 in English. Other languages and programs that change
+Explorer may behave differently.
+
+## If something goes wrong
+
+The [recovery guide](docs/recovery.md) brings back a missing folder window, and says how to remove everything by
+hand. To report a security problem, see [SECURITY.md](SECURITY.md). What changed is in the
+[changelog](CHANGELOG.md).
+
 ## Contributing
 
 Install the commit checks once with `pre-commit install`. They look for leaked secrets, formatting
@@ -102,4 +113,4 @@ problems and unsafe workflow settings before each commit.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The program contains code from the projects in [THIRD-PARTY.txt](THIRD-PARTY.txt).

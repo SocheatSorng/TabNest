@@ -37,6 +37,7 @@ const CONTENTS: [(&str, &[&str]); 6] = [
         &[
             r#"Source: "..\target\release\tabnest.exe"; DestDir: "{app}"; Flags: ignoreversion"#,
             r#"Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion"#,
+            r#"Source: "..\THIRD-PARTY.txt"; DestDir: "{app}"; Flags: ignoreversion"#,
         ],
     ),
     (

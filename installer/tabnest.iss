@@ -49,6 +49,7 @@ Name: "startup"; Description: "Start TabNest with &Windows"; Flags: unchecked; C
 [Files]
 Source: "..\target\release\tabnest.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\THIRD-PARTY.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\TabNest"; Filename: "{app}\tabnest.exe"

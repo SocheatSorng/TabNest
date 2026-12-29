@@ -159,6 +159,74 @@ impl Sheet {
     }
 }
 
+/// One row in a mock title bar with the window below it.
+fn add_row(
+    sheet: &mut Sheet,
+    row: &Row,
+    names: &[&str],
+    palette: Palette,
+    dpi: i32,
+) -> io::Result<()> {
+    let px = |size| scaled(size, dpi);
+    let free = Area {
+        left: px(108),
+        top: 0,
+        width: i32::try_from(sheet.width).unwrap_or(0) - px(108 + 138),
+        height: px(if row.low { 22 } else { 30 }),
+    };
+    let label = |(place, name): (usize, &&str)| Label {
+        window: WindowId(1),
+        name: (*name).into(),
+        emoji: row.emoji.get(place).and_then(|text| Emoji::new(text)),
+    };
+    let names = names.iter().cycle().take(row.tabs).enumerate();
+    let view = View {
+        tabs: names.map(label).collect(),
+        active: row.active,
+        dpi,
+    };
+    let emoji = view.emoji();
+    let Some(area) = layout::strip(free, &emoji, dpi) else {
+        return Ok(());
+    };
+    let places = layout::tabs(area.width, &emoji, row.active, dpi);
+    let scene = Scene {
+        view,
+        width: area.width,
+        height: area.height,
+        hover: row.hover,
+        pressed: row.hover.filter(|_| row.pressed),
+        mark: row.mark.and_then(|at| places.get(at)).map(|tab| tab.left),
+        palette,
+    };
+    let top = sheet.pixels.len() / sheet.width.max(1);
+    sheet.fill(area.height, palette.title);
+    sheet.put(area.left, top, area.width, &strip_picture(&scene)?);
+    // The window below the title bar has the active tab's colour, as in Explorer.
+    sheet.fill(px(14), palette.active);
+    sheet.fill(px(6), Colour(0x0080_8080));
+    Ok(())
+}
+
+/// The picture in the readme: the same tabs in light and dark.
+fn readme() -> io::Result<Sheet> {
+    const DPI: i32 = 144;
+    let names = ["Documents", "Invoices", "Photos", "Music"];
+    let row = Row {
+        emoji: &["", "", "📷"],
+        hover: Some(Spot::Plus),
+        ..row(4, 1)
+    };
+    let mut sheet = Sheet {
+        width: usize::try_from(scaled(760, DPI)).unwrap_or(0),
+        pixels: vec![],
+    };
+    for palette in [theme::LIGHT, theme::DARK] {
+        add_row(&mut sheet, &row, &names, palette, DPI)?;
+    }
+    Ok(sheet)
+}
+
 /// Every row in one palette at one scale, in a mock title bar with the window below it.
 fn sheet(palette: Palette, dpi: i32) -> io::Result<Sheet> {
     let px = |size| scaled(size, dpi);
@@ -168,43 +236,7 @@ fn sheet(palette: Palette, dpi: i32) -> io::Result<Sheet> {
         pixels: vec![],
     };
     for row in &ROWS {
-        let free = Area {
-            left: px(108),
-            top: 0,
-            width: width - px(108 + 138),
-            height: px(if row.low { 22 } else { 30 }),
-        };
-        let label = |(place, name): (usize, &&str)| Label {
-            window: WindowId(1),
-            name: (*name).into(),
-            emoji: row.emoji.get(place).and_then(|text| Emoji::new(text)),
-        };
-        let names = NAMES.iter().cycle().take(row.tabs).enumerate();
-        let view = View {
-            tabs: names.map(label).collect(),
-            active: row.active,
-            dpi,
-        };
-        let emoji = view.emoji();
-        let Some(area) = layout::strip(free, &emoji, dpi) else {
-            continue;
-        };
-        let places = layout::tabs(area.width, &emoji, row.active, dpi);
-        let scene = Scene {
-            view,
-            width: area.width,
-            height: area.height,
-            hover: row.hover,
-            pressed: row.hover.filter(|_| row.pressed),
-            mark: row.mark.and_then(|at| places.get(at)).map(|tab| tab.left),
-            palette,
-        };
-        let top = sheet.pixels.len() / sheet.width.max(1);
-        sheet.fill(area.height, palette.title);
-        sheet.put(area.left, top, area.width, &strip_picture(&scene)?);
-        // The window below the title bar has the active tab's colour, as in Explorer.
-        sheet.fill(px(14), palette.active);
-        sheet.fill(px(6), Colour(0x0080_8080));
+        add_row(&mut sheet, row, &NAMES, palette, dpi)?;
     }
     for refused in [false, true] {
         let (width, picture) = emoji_box_picture(dpi, palette, refused)?;
@@ -299,6 +331,13 @@ fn main() -> io::Result<()> {
         png::encode(sheet.width, &sheet.pixels),
     )?;
     println!("tools/ui-harness/out/icons.png");
+    // The README shows a copy of this one.
+    let sheet = readme()?;
+    std::fs::write(
+        out.join("readme.png"),
+        png::encode(sheet.width, &sheet.pixels),
+    )?;
+    println!("tools/ui-harness/out/readme.png");
     // A test compares the installer's copy with this one.
     std::fs::write(out.join("tabnest.ico"), tabnest_core::icon::file())?;
     println!("tools/ui-harness/out/tabnest.ico");

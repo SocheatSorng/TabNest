@@ -23,7 +23,7 @@ Invoke-Step 'release check' { cargo test -p tabnest --test safety --locked }
 Remove-Item Env:\TABNEST_RELEASED_EXE
 
 New-Item -ItemType Directory -Force dist | Out-Null
-Copy-Item target\release\tabnest.exe, LICENSE dist\ -Force
+Copy-Item target\release\tabnest.exe, LICENSE, THIRD-PARTY.txt dist\ -Force
 Write-Host 'Built dist\tabnest.exe'
 
 # Inno Setup 6, installed for this user or for everyone.

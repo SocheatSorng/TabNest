@@ -111,6 +111,55 @@ fn menu_items_in_the_readme_exist() {
     }
 }
 
+/// Their licenses ask for a notice, which the installer puts beside the program.
+#[test]
+fn the_notices_name_every_project_in_the_program() {
+    // These four only run while it is built.
+    let build_only = ["proc-macro2", "quote", "syn", "unicode-ident"];
+    let lock = read("Cargo.lock").replace('\r', "");
+    let names = lock.split("\nname = \"").skip(1);
+    for name in names.map(|rest| rest.split('"').next().unwrap()) {
+        let known = name == "windows"
+            || name.starts_with("windows-")
+            || name.starts_with("tabnest")
+            || build_only.contains(&name);
+        assert!(known, "add {name} to THIRD-PARTY.txt, and then here");
+    }
+    let notices = read("THIRD-PARTY.txt");
+    for holder in ["Microsoft", "The Rust Project", "Amanieu", "Alex Crichton"] {
+        assert!(notices.contains(holder), "{holder}");
+    }
+}
+
+/// People read it when something has gone wrong, so what they look for must be what the program says.
+#[test]
+fn the_recovery_guide_quotes_real_messages_and_places() {
+    let guide = read("docs/recovery.md");
+    let program = read("crates/tabnest/src/main.rs");
+    let messages: Vec<_> = guide
+        .lines()
+        .filter_map(|line| line.strip_prefix("| TabNest "))
+        .map(|line| line.split(" | ").next().unwrap())
+        .collect();
+    assert_eq!(messages.len(), 4, "{messages:?}");
+    for message in messages {
+        assert!(
+            program.contains(&format!("\"TabNest {message}")),
+            "{message}"
+        );
+    }
+    let installer = read("installer/tabnest.iss");
+    let id = installer.split("AppId={").nth(1).unwrap();
+    let id = id.lines().next().unwrap();
+    assert!(guide.contains(&format!("`{id}_is1`")), "{id}");
+    for key in [
+        r"Explorer\StartupApproved\Run",
+        r"%LOCALAPPDATA%\Programs\TabNest",
+    ] {
+        assert!(guide.contains(key), "{key}");
+    }
+}
+
 #[test]
 fn readme_names_the_supported_windows_build() {
     let build = tabnest_core::support::SUPPORTED_BUILD.to_string();
