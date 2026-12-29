@@ -1,6 +1,6 @@
 # Phase 1 plan: proof
 
-Status: proposed, waiting for the owner's approval.
+Status: approved by the owner on 2026-12-29.
 Spec: [spec.md](spec.md). Tasks are tracked in PhaseBoard, key TABN.
 
 ## Question to answer
