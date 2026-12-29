@@ -36,6 +36,8 @@ struct Row {
     mark: Option<usize>,
     /// By place. An empty one, or none, leaves the name.
     emoji: &'static [&'static str],
+    /// As in a maximized window, whose title bar is lower.
+    low: bool,
 }
 
 const fn row(tabs: usize, active: usize) -> Row {
@@ -46,10 +48,11 @@ const fn row(tabs: usize, active: usize) -> Row {
         pressed: false,
         mark: None,
         emoji: &[],
+        low: false,
     }
 }
 
-const ROWS: [Row; 15] = [
+const ROWS: [Row; 19] = [
     row(1, 0),
     row(3, 1),
     Row {
@@ -105,6 +108,29 @@ const ROWS: [Row; 15] = [
         ],
         ..row(16, 7)
     },
+    Row {
+        emoji: &["📚"],
+        low: true,
+        ..row(3, 2)
+    },
+    Row {
+        emoji: &["", "📚", "💰"],
+        hover: Some(Spot::Tab(3)),
+        low: true,
+        ..row(4, 1)
+    },
+    Row {
+        hover: Some(Spot::Cross(0)),
+        mark: Some(1),
+        low: true,
+        ..row(4, 0)
+    },
+    Row {
+        emoji: &["", "", "", "⭐"],
+        hover: Some(Spot::Plus),
+        low: true,
+        ..row(20, 9)
+    },
 ];
 
 struct Sheet {
@@ -146,7 +172,7 @@ fn sheet(palette: Palette, dpi: i32) -> io::Result<Sheet> {
             left: px(108),
             top: 0,
             width: width - px(108 + 138),
-            height: px(30),
+            height: px(if row.low { 22 } else { 30 }),
         };
         let label = |(place, name): (usize, &&str)| Label {
             window: WindowId(1),

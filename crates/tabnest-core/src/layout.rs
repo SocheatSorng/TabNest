@@ -213,6 +213,43 @@ pub fn is_early(since_active: Duration, double_click: Duration) -> bool {
     since_active <= double_click
 }
 
+/// Lower title bars than this are those of maximized windows: 22 instead of 30.
+const LOW: i32 = 26;
+
+/// How far things stay from the strip's upper and lower edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gaps {
+    /// Above the active tab. It always reaches the lower edge.
+    pub tab: i32,
+    /// Above and below the shape behind a tab that is pointed at.
+    pub hover: (i32, i32),
+    /// Above and below the line between two tabs.
+    pub line: (i32, i32),
+    /// How far below the middle icons, names and signs are, to be in the middle of the active tab.
+    pub down: i32,
+}
+
+/// In a low title bar the tabs reach the top, or there would be nothing left above their icons.
+#[must_use]
+pub fn gaps(strip_height: i32, dpi: i32) -> Gaps {
+    let px = |size| scaled(size, dpi);
+    if strip_height < px(LOW) {
+        Gaps {
+            tab: 0,
+            hover: (px(2), px(2)),
+            line: (px(5), px(5)),
+            down: 0,
+        }
+    } else {
+        Gaps {
+            tab: px(3),
+            hover: (px(5), px(3)),
+            line: (px(9), px(7)),
+            down: px(1),
+        }
+    }
+}
+
 /// Whether a tab has room for a margin around its name.
 #[must_use]
 pub fn is_roomy(tab_width: i32, dpi: i32) -> bool {
@@ -466,6 +503,24 @@ mod tests {
             let spot = spot_at(x, width, &named_tabs(20), 4, 96);
             assert!(!matches!(spot, Some(Spot::Cross(_))), "{x}");
         }
+    }
+
+    /// A maximized window's title bar is so low that the tabs looked cut off at the top.
+    #[test]
+    fn an_icon_has_room_above_and_below_in_every_title_bar() {
+        for dpi in [96, 120, 144, 168, 192] {
+            for height in [22, 23, 25, 26, 30, 31] {
+                let (height, icon) = (scaled(height, dpi), scaled(16, dpi));
+                let gaps = gaps(height, dpi);
+                let top = (height - icon) / 2 + gaps.down;
+                let (above, below) = (top - gaps.tab, height - top - icon);
+                let enough = scaled(3, dpi) - 1;
+                assert!(above >= enough.max(2), "{above} above at {height}, {dpi}");
+                assert!(below >= enough.max(2), "{below} below at {height}, {dpi}");
+            }
+        }
+        // The least at 100%, as on the owner's displays.
+        assert_eq!((22 - 16) / 2 + gaps(22, 96).down - gaps(22, 96).tab, 3);
     }
 
     #[test]

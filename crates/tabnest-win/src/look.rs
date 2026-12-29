@@ -5,7 +5,7 @@ use crate::theme::{Colour, Palette};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use tabnest_core::layout::{Spot, has_icon, is_roomy, plus, scaled, tabs};
+use tabnest_core::layout::{Spot, gaps, has_icon, is_roomy, plus, scaled, tabs};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
@@ -230,7 +230,7 @@ impl Painter {
         unsafe { self.target.EndDraw(None, None) }?;
         if let Some(Icon(icon)) = kit.folder {
             let size = scaled(FOLDER, dpi);
-            let top = (scene.height - size) / 2 + scaled(1, dpi);
+            let top = (scene.height - size) / 2 + gaps(scene.height, dpi).down;
             for left in folders {
                 // SAFETY: the canvas and the icon are live.
                 unsafe { DrawIconEx(canvas.dc, left, top, icon, size, size, 0, None, DI_NORMAL) }?;
@@ -244,6 +244,7 @@ impl Painter {
         let (view, colours) = (&scene.view, &scene.palette);
         let (dpi, height) = (view.dpi, scene.height);
         let px = |size: i32| scaled(size, dpi);
+        let gaps = gaps(height, dpi);
         self.block(0, 0, scene.width, height, 0, colours.title);
         // Deeper than the strip, so only the upper corners are round.
         self.block(0, 0, scene.width, height + px(20), px(8), colours.back);
@@ -262,23 +263,25 @@ impl Painter {
                 let mut from = left;
                 if index == 0 {
                     // The title bar beside the first tab can have the same colour, so it gets an edge.
-                    self.block(left, px(3), right, deep, px(7), colours.line);
+                    self.block(left, gaps.tab, right, deep, px(7), colours.line);
                     from += px(1).max(1);
                 }
-                self.block(from, px(3), right, deep, px(7), colours.active);
+                self.block(from, gaps.tab, right, deep, px(7), colours.active);
                 colours.active_text
             } else if hovered(index) {
                 // Wide enough to go all the way round the square behind the ×.
                 let side = if roomy { px(1) } else { 0 };
                 let (from, to) = (left + side, right - side);
-                self.block(from, px(5), to, height - px(3), px(5), colours.hover);
+                let (above, below) = gaps.hover;
+                self.block(from, above, to, height - below, px(5), colours.hover);
                 colours.hover_text
             } else {
                 colours.text
             };
             if plain(index) && index + 1 != view.active && !hovered(index + 1) {
                 let line = px(1).max(1);
-                self.block(right - line, px(9), right, height - px(7), 0, colours.line);
+                let (above, below) = gaps.line;
+                self.block(right - line, above, right, height - below, 0, colours.line);
             }
             let mut start = left + px(if roomy { MARGIN } else { 3 });
             if label.emoji.is_none() && has_icon(tab.width, dpi) && kit.folder.is_some() {
@@ -289,7 +292,7 @@ impl Painter {
             if let Some((cross, size)) = tab.cross {
                 let spot = Spot::Cross(index);
                 let ink = self.button(scene, spot, left + cross, size, text);
-                let place = (left + cross, px(1), left + cross + size, height);
+                let place = (left + cross, gaps.down, left + cross + size, height);
                 self.text("\u{E8BB}", &kit.cross, place, ink);
                 end = left + cross - px(2);
             }
@@ -297,7 +300,7 @@ impl Painter {
                 // In the middle of the tab, or of what the × leaves.
                 let place = (
                     left,
-                    px(1),
+                    gaps.down,
                     tab.cross.map_or(right, |_| end + px(4)),
                     height,
                 );
@@ -305,7 +308,7 @@ impl Painter {
                 continue;
             }
             let format = if roomy { &kit.name } else { &kit.narrow };
-            self.text(&label.name, format, (start, px(1), end, height), text);
+            self.text(&label.name, format, (start, gaps.down, end, height), text);
         }
 
         let (left, width) = plus(scene.width, dpi);
@@ -314,7 +317,7 @@ impl Painter {
         if let Some(at) = scene.mark {
             let thick = px(3);
             let left = (at - thick / 2).clamp(0, (scene.width - thick).max(0));
-            self.block(left, px(3), left + thick, height, px(1), colours.mark);
+            self.block(left, gaps.tab, left + thick, height, px(1), colours.mark);
         }
         folders
     }
@@ -430,7 +433,7 @@ static BLACK: D2D1_COLOR_F = D2D1_COLOR_F {
 /// The left edge, top and size of the square behind a × or the **+**.
 fn square(left: i32, width: i32, height: i32, dpi: i32) -> (i32, i32, i32) {
     let side = scaled(20, dpi).min(width);
-    let top = (height - side) / 2 + scaled(1, dpi);
+    let top = (height - side) / 2 + gaps(height, dpi).down;
     (left + (width - side) / 2, top, side)
 }
 
