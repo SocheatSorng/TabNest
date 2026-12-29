@@ -159,7 +159,6 @@ struct Kit {
     /// For narrow tabs, without dots, so that every pixel goes to the name.
     narrow: IDWriteTextFormat,
     cross: IDWriteTextFormat,
-    plus: IDWriteTextFormat,
     folder: Option<Icon>,
 }
 
@@ -258,10 +257,18 @@ impl Painter {
             let (left, right) = (tab.left, tab.left + tab.width);
             let roomy = is_roomy(tab.width, dpi);
             let text = if index == view.active {
-                self.block(left, px(3), right, height + px(20), px(7), colours.active);
+                let deep = height + px(20);
+                let mut from = left;
+                if index == 0 {
+                    // The title bar beside the first tab can have the same colour, so it gets an edge.
+                    self.block(left, px(3), right, deep, px(7), colours.line);
+                    from += px(1).max(1);
+                }
+                self.block(from, px(3), right, deep, px(7), colours.active);
                 colours.active_text
             } else if hovered(index) {
-                let side = if roomy { px(3) } else { 0 };
+                // Wide enough to go all the way round the square behind the ×.
+                let side = if roomy { px(1) } else { 0 };
                 let (from, to) = (left + side, right - side);
                 self.block(from, px(5), to, height - px(3), px(5), colours.hover);
                 colours.hover_text
@@ -291,12 +298,7 @@ impl Painter {
 
         let (left, width) = plus(scene.width, dpi);
         let ink = self.button(scene, Spot::Plus, left, width, colours.text);
-        self.text(
-            "\u{E710}",
-            &kit.plus,
-            (left, px(1), left + width, height),
-            ink,
-        );
+        self.plus(left, width, height, dpi, ink);
         if let Some(at) = scene.mark {
             let thick = px(3);
             let left = (at - thick / 2).clamp(0, (scene.width - thick).max(0));
@@ -314,16 +316,39 @@ impl Painter {
         } else {
             return plain;
         };
+        let palette = &scene.palette;
         let px = |size: i32| scaled(size, scene.view.dpi);
-        let side = px(20).min(width);
-        let left = left + (width - side) / 2;
-        let top = (scene.height - side) / 2 + px(1);
-        self.block(left, top, left + side, top + side, px(4), fill);
-        if fill == scene.palette.active {
-            plain
+        let (left, top, side) = square(left, width, scene.height, scene.view.dpi);
+        let (right, bottom) = (left + side, top + side);
+        if fill == palette.hover {
+            // In high contrast the square has the hovered tab's own colour, so only an edge shows it.
+            let edge = px(1).max(1);
+            self.block(left, top, right, bottom, px(4), palette.hover_text);
+            let (right, bottom) = (right - edge, bottom - edge);
+            self.block(left + edge, top + edge, right, bottom, px(3), fill);
         } else {
-            scene.palette.hover_text
+            self.block(left, top, right, bottom, px(4), fill);
         }
+        if fill == palette.active {
+            plain
+        } else if fill == palette.hover_text {
+            palette.back
+        } else {
+            palette.hover_text
+        }
+    }
+
+    /// The **+**, as two bars on whole pixels. The font's own sign falls between them and blurs.
+    fn plus(&self, left: i32, width: i32, height: i32, dpi: i32, colour: Colour) {
+        let (left, top, side) = square(left, width, height, dpi);
+        let thick = scaled(1, dpi).max(1);
+        let length = scaled(10, dpi);
+        // Both arms are equally long only if this difference is even.
+        let length = length + (length - thick) % 2;
+        let (left, top) = (left + (side - length) / 2, top + (side - length) / 2);
+        let arm = (length - thick) / 2;
+        self.block(left, top + arm, left + length, top + arm + thick, 0, colour);
+        self.block(left + arm, top, left + arm + thick, top + length, 0, colour);
     }
 
     fn block(&self, left: i32, top: i32, right: i32, bottom: i32, round: i32, colour: Colour) {
@@ -390,6 +415,13 @@ static BLACK: D2D1_COLOR_F = D2D1_COLOR_F {
     a: 1.0,
 };
 
+/// The left edge, top and size of the square behind a × or the **+**.
+fn square(left: i32, width: i32, height: i32, dpi: i32) -> (i32, i32, i32) {
+    let side = scaled(20, dpi).min(width);
+    let top = (height - side) / 2 + scaled(1, dpi);
+    (left + (width - side) / 2, top, side)
+}
+
 /// Every size here is far below the point where this could round.
 fn pixels(size: i32) -> f32 {
     f32::from(i16::try_from(size).unwrap_or(i16::MAX))
@@ -407,7 +439,7 @@ fn rect(left: i32, top: i32, right: i32, bottom: i32) -> D2D_RECT_F {
 impl Kit {
     fn new(write: &IDWriteFactory, dpi: i32) -> Result<Self> {
         let names = w!("Segoe UI");
-        // Windows 10's own signs for closing and adding.
+        // Windows 10's own sign for closing.
         let signs = w!("Segoe MDL2 Assets");
         let name = format(write, names, scaled(12, dpi))?;
         // SAFETY: the format is live.
@@ -418,19 +450,13 @@ impl Kit {
         };
         // SAFETY: both are live during the call.
         unsafe { name.SetTrimming(&raw const trimming, &dots) }?;
-        let (cross, plus) = (
-            format(write, signs, scaled(8, dpi))?,
-            format(write, signs, scaled(10, dpi))?,
-        );
-        for sign in [&cross, &plus] {
-            // SAFETY: the format is live.
-            unsafe { sign.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER) }?;
-        }
+        let cross = format(write, signs, scaled(8, dpi))?;
+        // SAFETY: the format is live.
+        unsafe { cross.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER) }?;
         Ok(Self {
             name,
             narrow: format(write, names, scaled(12, dpi))?,
             cross,
-            plus,
             folder: folder(scaled(FOLDER, dpi)),
         })
     }

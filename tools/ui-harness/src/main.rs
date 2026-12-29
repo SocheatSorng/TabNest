@@ -30,7 +30,8 @@ struct Row {
     active: usize,
     hover: Option<Spot>,
     pressed: bool,
-    mark: bool,
+    /// The tab that the line for a dragged one is in front of.
+    mark: Option<usize>,
 }
 
 const fn row(tabs: usize, active: usize) -> Row {
@@ -39,11 +40,11 @@ const fn row(tabs: usize, active: usize) -> Row {
         active,
         hover: None,
         pressed: false,
-        mark: false,
+        mark: None,
     }
 }
 
-const ROWS: [Row; 10] = [
+const ROWS: [Row; 11] = [
     row(1, 0),
     row(3, 1),
     Row {
@@ -61,7 +62,7 @@ const ROWS: [Row; 10] = [
     },
     Row {
         hover: Some(Spot::Plus),
-        mark: true,
+        mark: Some(1),
         ..row(4, 3)
     },
     row(8, 2),
@@ -71,6 +72,12 @@ const ROWS: [Row; 10] = [
         ..row(20, 9)
     },
     row(30, 29),
+    Row {
+        hover: Some(Spot::Plus),
+        pressed: true,
+        mark: Some(0),
+        ..row(5, 2)
+    },
 ];
 
 struct Sheet {
@@ -129,7 +136,7 @@ fn sheet(palette: Palette, dpi: i32) -> io::Result<Sheet> {
             height: area.height,
             hover: row.hover,
             pressed: row.hover.filter(|_| row.pressed),
-            mark: places.get(1).filter(|_| row.mark).map(|tab| tab.left),
+            mark: row.mark.and_then(|at| places.get(at)).map(|tab| tab.left),
             palette,
         };
         let top = sheet.pixels.len() / sheet.width.max(1);
@@ -183,7 +190,7 @@ const CONTRAST: Palette = Palette {
     active: Colour(0x001A_EBFF),
     hover: Colour(0),
     button: Colour(0),
-    button_down: Colour(0),
+    button_down: Colour(0x00FF_FF00),
     text: Colour(0x00FF_FFFF),
     active_text: Colour(0),
     hover_text: Colour(0x00FF_FF00),
