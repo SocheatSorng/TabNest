@@ -1,0 +1,4 @@
+//! `TabNest`'s rules, kept free of Windows calls so they can be tested anywhere.
+#![forbid(unsafe_code)]
+
+pub mod support;

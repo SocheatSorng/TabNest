@@ -1,0 +1,4 @@
+# Static C runtime: the exe needs nothing else installed. Control Flow Guard: an extra check
+# against memory bugs being exploited.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard"]

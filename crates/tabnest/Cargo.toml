@@ -1,0 +1,17 @@
+[package]
+name = "tabnest"
+description = "Windows 11-style tabs for the Windows 10 File Explorer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tabnest-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tabnest-win.workspace = true
+
+[lints]
+workspace = true

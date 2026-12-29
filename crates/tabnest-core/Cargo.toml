@@ -1,0 +1,11 @@
+[package]
+name = "tabnest-core"
+description = "TabNest's rules. No Windows calls and no unsafe code."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
