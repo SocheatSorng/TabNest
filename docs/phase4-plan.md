@@ -56,7 +56,10 @@ Until now that only happened once, at the end.
 - Task 6, a real restart with Task Manager's **Restart** button: both icons came back, no strip was left behind,
   and both copies of TabNest kept running. But Explorer closed every folder window, also those in processes of
   their own, as in phase 1. So tabs that stay open have still only been seen in the rehearsal. That can happen
-  when only the main Explorer process ends, for example in a crash. TABN-15 stays open.
+  when only the main Explorer process ends, for example in a crash.
+- So the owner then ended only that process, and started Explorer again. Both tabs stayed open and lined up,
+  with their strip, and both icons came back. The test failed after that, at a key press of its own, so
+  quitting after such a restart is not proven yet. It no longer needs that key press. TABN-15 stays open.
 
 ## Design decisions
 

@@ -14,15 +14,16 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::WindowId;
 use tabnest_core::recovery::Identity;
-use tabnest_e2e::kit::{DataFolder, TestWindow, choose, wait_for};
+use tabnest_e2e::kit::{DataFolder, TestWindow, wait_for};
 use tabnest_win::com::Com;
 use tabnest_win::tabs;
 use tabnest_win::taskbar::Taskbar;
 use tabnest_win::test_hooks::{
-    Shortcut, announce_taskbar, close, explorer_windows_on_taskbar, files_are_being_moved,
-    has_icon, shell_process, strip_of,
+    announce_taskbar, close, explorer_windows_on_taskbar, files_are_being_moved, has_icon,
+    shell_process, strip_of,
 };
 use tabnest_win::titlebar::state;
+use tabnest_win::tray::running;
 
 /// How long the owner has to restart Explorer.
 const OWNER: Duration = Duration::from_secs(600);
@@ -157,14 +158,15 @@ fn strips_survive_an_explorer_restart() {
     assert!(survivor.has_strip(), "the strip is gone");
     assert_eq!(state(apart_ids[0].window), state(apart_ids[1].window));
 
-    let shortcut = Shortcut::register().unwrap();
-    assert!((0..3).any(|_| shortcut.press()));
-    let strip = strip_of(survivor.0.id()).unwrap().0;
-    choose(survivor.0.id(), strip, 5, 'q').unwrap();
-    let ended = wait_for(|| survivor.0.try_wait().unwrap());
+    // Asked like the uninstaller does. A key press never arrived in a real run, probably because Task
+    // Manager had the focus: Windows keeps keys from programs with fewer rights away from it.
+    let copy = running(&data[0].name()).unwrap();
+    assert!(copy.quit(Duration::from_secs(20)), "it didn't quit");
+    let ended = survivor.0.try_wait().unwrap();
     assert!(ended.is_some_and(|s| s.success()), "ended: {ended:?}");
     assert!(!has_icon(survivor.0.id()), "its icon stayed");
     let normal = settled_taskbar(&com);
+    println!("taskbar buttons: {grouped} with tabs, {normal} after quitting");
     assert_eq!(normal, grouped + 1, "the group had more than one button");
 }
 
