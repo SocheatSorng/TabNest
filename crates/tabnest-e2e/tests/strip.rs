@@ -17,7 +17,7 @@ use tabnest_win::events::Watcher;
 use tabnest_win::explorer::{ask_if_folder, is_explorer};
 use tabnest_win::tabs;
 use tabnest_win::test_hooks::{
-    Shortcut, click_strip, explorer_windows_on_taskbar, screen_colours, strip_of, window_at,
+    Shortcut, click_strip, explorer_windows_on_taskbar, order, screen_colours, strip_of, window_at,
 };
 use tabnest_win::titlebar::{State, state};
 
@@ -214,7 +214,11 @@ fn everything_stays_lined_up() {
     soon("their buttons back", || on_taskbar() == before + 2);
 }
 
-const OPENINGS: usize = 15;
+/// `TABNEST_OPENINGS` changes this, for the phase 1 gate or to search for a rare failure.
+fn openings() -> usize {
+    let wanted = std::env::var("TABNEST_OPENINGS");
+    wanted.ok().and_then(|n| n.parse().ok()).unwrap_or(15)
+}
 
 struct Joined {
     window: WindowId,
@@ -239,6 +243,7 @@ fn time_joining(host: u32, first: WindowId, group: State) -> Joined {
         let Some((window, since)) = seen else {
             continue;
         };
+        assert!(state(first) == Some(group), "the group jumped");
         if state(window) != Some(group) || !in_front(window) {
             in_place = None;
             continue;
@@ -261,11 +266,14 @@ fn time_joining(host: u32, first: WindowId, group: State) -> Joined {
         panic!("the group is not at its normal size");
     };
     let cover = window_at(at.left + at.width / 2, at.top + at.height / 2);
-    println!(
-        "covered by the first tab: {}, by another folder window: {}",
-        cover == first,
-        is_explorer(cover)
-    );
+    println!("covered by the first tab: {}", cover == first);
+    if let (Some((strip, _)), Some((window, _))) = (strip_of(host), seen) {
+        // Twice, to tell a stuck order from one that keeps changing.
+        for _ in 0..2 {
+            println!("order: {:#?}", order(strip, &[first, window], first));
+            std::thread::sleep(Duration::from_millis(600));
+        }
+    }
     panic!(
         "no tab: window {window:?}, group {group:?}, strip {:?}",
         strip_of(host)
@@ -285,7 +293,7 @@ fn opened_folders_become_tabs() {
     soon("grouped", || host.strip_is_on(first.id));
     let (process, first_id) = (host.0.id(), first.id);
 
-    let times: Vec<Joined> = (0..OPENINGS)
+    let times: Vec<Joined> = (0..openings())
         .map(|n| {
             let timer = std::thread::spawn(move || time_joining(process, first_id, group));
             // Its watcher must be listening before the window opens.
@@ -355,4 +363,5 @@ fn control_panel_is_left_alone() {
 
     assert!(place != Some(group), "it stayed on top of the group");
     assert!(host.strip() == strip, "the strip changed");
+    assert!(state(first.id) == Some(group), "the group moved");
 }

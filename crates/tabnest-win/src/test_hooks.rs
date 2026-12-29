@@ -20,10 +20,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::IWebBrowser2;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowExW, GA_ROOT, GetAncestor, GetWindowThreadProcessId,
-    IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_HOTKEY, WM_LBUTTONDOWN, WM_RBUTTONUP,
-    WindowFromPoint,
+    AllowSetForegroundWindow, FindWindowExW, GA_ROOT, GW_HWNDNEXT, GetAncestor,
+    GetForegroundWindow, GetTopWindow, GetWindow, GetWindowThreadProcessId, IsWindowVisible, MSG,
+    PM_REMOVE, PeekMessageW, PostMessageW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetWindowPos, WM_CLOSE, WM_HOTKEY, WM_LBUTTONDOWN, WM_RBUTTONUP, WindowFromPoint,
 };
 use windows::core::{BSTR, Interface, Result, w};
 
@@ -128,6 +128,37 @@ pub fn strip_of(process: u32) -> Option<(WindowId, Option<Area>)> {
         return Some((id, area));
     }
     None
+}
+
+/// The windows from the front down to `until`, described without naming other programs.
+#[must_use]
+pub fn order(strip: WindowId, folders: &[WindowId], until: WindowId) -> Vec<String> {
+    let mut found = Vec::new();
+    // SAFETY: takes nothing.
+    let front = unsafe { GetForegroundWindow() };
+    // SAFETY: takes nothing. A missing window ends the walk.
+    let mut next = unsafe { GetTopWindow(None) }.ok();
+    while let Some(window) = next {
+        let id = WindowId(window.0 as isize);
+        // SAFETY: takes a plain window number.
+        if unsafe { IsWindowVisible(window) }.as_bool() {
+            let name = if id == strip {
+                "strip".into()
+            } else if let Some(n) = folders.iter().position(|f| *f == id) {
+                format!("folder {n}")
+            } else {
+                "other".into()
+            };
+            let top = crate::strip::is_topmost(window);
+            found.push(format!("{name} topmost={top} focus={}", window == front));
+        }
+        if id == until || found.len() > 60 {
+            break;
+        }
+        // SAFETY: takes a plain window number. The last window returns an error.
+        next = unsafe { GetWindow(window, GW_HWNDNEXT) }.ok();
+    }
+    found
 }
 
 /// Clicks a strip without moving the mouse pointer. Call right after `Shortcut::press`, whose

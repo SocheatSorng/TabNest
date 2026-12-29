@@ -181,7 +181,7 @@ fn visible_above(mut window: HWND) -> Option<HWND> {
     None
 }
 
-fn is_topmost(window: HWND) -> bool {
+pub(crate) fn is_topmost(window: HWND) -> bool {
     // SAFETY: reads one number, and a stale window number returns 0.
     let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
     style & isize::try_from(WS_EX_TOPMOST.0).unwrap_or(0) != 0

@@ -47,16 +47,17 @@ Results so far (2026-12-29, real Explorer windows):
   with the stacked tabs exactly behind. After a crash each window went back to where it was before
   TabNest moved it. The owner tried it on
   their own folders on 2026-12-29 and it worked well.
-- Task 6: an opened folder is moved over the group as soon as it shows, and becomes a tab when Explorer
-  says it is a folder. Control Panel goes back to its own place. Two runs of 15 openings, debug build:
+- Task 6: an opened folder becomes a tab as soon as its window shows, without waiting for Explorer to
+  say that it is a folder, which takes about 185 to 240 ms. If it turns out to be something else, such
+  as Control Panel, it goes back to its own place (the owner's choice, 2026-12-29). Debug build:
 
-  | | Middle | Longest | Within 250 ms |
-  |---|---|---|---|
-  | In place over the group | 141 and 137 ms | 221 ms | 30 of 30 |
-  | A tab, with the strip on it | 240 and 248 ms | 432 ms | 18 of 30 |
+  | | Openings | Middle | Longest | Within 250 ms |
+  |---|---|---|---|---|
+  | Waiting for Explorer first | 30 | 240 and 248 ms | 432 ms | 18 of 30 |
+  | A tab right away | 53 | 145 ms in the longest run | 220 ms | 53 of 53 |
 
-  The second row misses the 250 ms target. Most of it is Explorer, which takes about 185 to 240 ms to
-  say what a new window shows.
+  In one more opening the strip stayed behind the new window. That is an open bug (TABN-14), and so is
+  the strip once ending by itself (TABN-13). The gate has to watch for both.
 - Bringing a tab forward only works while TabNest has the user's last click or key. Otherwise Windows
   refuses, or brings another program forward. So TabNest gives the new tab the focus first.
 - The test windows ran in separate Explorer processes, because the tests started them. Windows opened

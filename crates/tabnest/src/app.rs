@@ -2,7 +2,7 @@
 //! folder opened later.
 
 use crate::session::Session;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use std::sync::mpsc;
@@ -27,6 +27,8 @@ const MINIMIZING: Duration = Duration::from_millis(500);
 
 /// How long a new window may take to say which folder it shows. It stays on its own after that.
 const OPENING: Duration = Duration::from_secs(3);
+/// How long a new tab may take to reach the group before the group goes to it instead.
+const ARRIVING: Duration = Duration::from_secs(1);
 /// How often to look for that answer. Only used while a window is opening.
 const SOON: Duration = Duration::from_millis(5);
 
@@ -56,7 +58,8 @@ pub fn run(folder: &Path, windows: &[WindowId]) -> io::Result<Ended> {
         space: None,
         followed: None,
         minimized: None,
-        opening: HashSet::new(),
+        opening: HashMap::new(),
+        arriving: None,
         calm: false,
     };
     let mut tracker = Tracker::new(windows.iter().copied());
@@ -81,11 +84,11 @@ pub fn run(folder: &Path, windows: &[WindowId]) -> io::Result<Ended> {
             }
         }
         for (window, is_folder) in answered.try_iter() {
-            app.opening.remove(&window);
-            if is_folder {
-                app.join(window);
-            } else {
-                app.session.release(window)?;
+            let before = app.opening.remove(&window);
+            if let (false, Some(before)) = (is_folder, before)
+                && !app.send_back(window, before)?
+            {
+                return Ok(Ended::LastTabClosed);
             }
             stale = true;
         }
@@ -120,8 +123,10 @@ struct App {
     followed: Option<(WindowId, State)>,
     /// When the group was last minimized.
     minimized: Option<Instant>,
-    /// New windows that Explorer hasn't told us about yet.
-    opening: HashSet<WindowId>,
+    /// New tabs that Explorer hasn't told us about yet, and the tab that was active before each.
+    opening: HashMap<WindowId, WindowId>,
+    /// A new tab on its way to the group, the state it will have there, and since when.
+    arriving: Option<(WindowId, State, Instant)>,
     /// Nothing is happening, so there is time to ask Explorer things.
     calm: bool,
 }
@@ -172,33 +177,50 @@ impl App {
             .is_some_and(|when| when.elapsed() < MINIMIZING)
     }
 
-    /// Moves a new window over the group at once, so it doesn't show up somewhere else first.
-    /// Explorer takes about 200 ms to say what the window shows. If it is no folder, it goes back.
+    /// Makes a new window the last and active tab at once. Explorer takes about 200 ms to say what
+    /// it shows, and nearly always it is a folder. If not, `send_back` undoes this.
     fn receive(&mut self, window: WindowId) {
-        self.opening.insert(window);
-        // If it can't be recorded it isn't moved, and stays a normal window.
-        if self.session.adopt(window).is_ok() {
-            self.request_state(window, self.group.active(), tabs::place_at);
-        }
-    }
-
-    /// Makes a folder window that just opened the last and active tab.
-    fn join(&mut self, window: WindowId) {
-        // It may have closed already, or couldn't be recorded. Then it stays a normal window.
-        let known = self.session.find(window);
-        if self.group.contains(window) || !known.is_some_and(|i| tabs::still_exists(&i)) {
+        // If it can't be recorded it isn't touched, and stays a normal window.
+        if self.group.contains(window) || self.session.adopt(window).is_err() {
             return;
         }
         let old = self.group.active();
+        self.opening.insert(window, old);
         self.group.open(window);
-        // It opened in front, and must not go behind the old tab even for a moment.
-        self.match_state(window, old, tabs::place_at);
+        // It must not go behind the old tab even for a moment, so its order stays as it is.
+        self.arriving = self
+            .request_state(window, old, tabs::place_at)
+            .map(|wanted| (window, wanted, Instant::now()));
         if let (Some(old), Some(new)) = (self.session.find(old), self.session.find(window)) {
             // A folder opened without the focus starts behind the old tab.
             tabs::put_behind(&old, &new);
         }
         self.focus(window);
         self.settle();
+    }
+
+    /// Undoes `receive` for a window that isn't a folder. Returns false if no tab is left.
+    fn send_back(&mut self, window: WindowId, before: WindowId) -> io::Result<bool> {
+        let closed = self.group.close(window);
+        self.session.release(window)?;
+        if let Closed::Next(_) = closed {
+            // The window keeps the focus: the user just opened it.
+            self.group.activate(before);
+            self.settle();
+        }
+        Ok(closed != Closed::Last)
+    }
+
+    /// Whether the active tab is still on its way to the group. Until it is there, nothing may line
+    /// up with it, or the whole group would jump to where it opened.
+    fn is_arriving(&mut self, active: WindowId, state: State) -> bool {
+        let waiting = self.arriving.is_some_and(|(window, wanted, since)| {
+            window == active && wanted != state && since.elapsed() < ARRIVING
+        });
+        if !waiting {
+            self.arriving = None;
+        }
+        waiting
     }
 
     fn switch_to(&mut self, window: WindowId) {
@@ -271,6 +293,9 @@ impl App {
         let Some(state) = titlebar::state(active) else {
             return;
         };
+        if self.is_arriving(active, state) {
+            return;
+        }
         self.follow(active, state);
         let place = match state {
             State::Minimized => None,
