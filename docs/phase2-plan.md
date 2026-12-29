@@ -1,6 +1,6 @@
 # Phase 2 plan: tabs
 
-Status: approved by the owner on 2026-12-29, with all three proposals.
+Status: built and merged on 2026-12-29. The owner approved all three proposals.
 Spec: [spec.md](spec.md). Results so far: [phase1-plan.md](phase1-plan.md). Tasks are tracked in PhaseBoard,
 key TABN.
 
@@ -56,6 +56,7 @@ Results so far (2026-12-29, real Explorer windows, release build):
 - Names were blank at that width, so the active tab now stays at least 100 wide and the others shrink.
   They then show about one letter in a small window and more in a maximized one. Narrow tabs have no ×,
   because tabs shift when the active one changes, and a double-click could then close one.
+- Task 8: the owner used it and found that it works well.
 - Not measured yet: how much memory Explorer itself needs for 20 windows.
 
 Checkpoints with the owner: after task 5 (a first try with **+**, **×** and shortcuts) and after task 8
