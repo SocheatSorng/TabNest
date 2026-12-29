@@ -1,0 +1,32 @@
+# Build output
+/target/
+/dist/
+
+# Secrets and credentials
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+credentials*.json
+secrets*.json
+*token*.txt
+
+# Local logs, recovery records and settings (real ones live in %LOCALAPPDATA%, never here)
+*.log
+/local/
+
+# Knowledge graph (holds absolute paths)
+/graphify-out/
+
+# Editors, OS and local Claude settings
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store
+.claude/settings.local.json
+
+# UI harness screenshots
+/tools/ui-harness/out/
