@@ -2121,11 +2121,11 @@ fn explorer_use() -> (f64, f64) {
     (numbers[0], numbers[1])
 }
 
-/// Opens many windows, so only with the owner's yes each time.
+/// The owner uses about ten at a time. Opens many windows, so only with the owner's yes each time.
 #[test]
-#[ignore = "opens 20 windows; ask the owner first"]
-fn twenty_tabs_stay_usable() {
-    const MANY: usize = 20;
+#[ignore = "opens 10 windows; ask the owner first"]
+fn ten_tabs_stay_usable() {
+    const MANY: usize = 10;
     let com = Com::start().unwrap();
     let before = settled_taskbar(&com);
     let (processes, without) = explorer_use();
@@ -2154,7 +2154,7 @@ fn twenty_tabs_stay_usable() {
     // Every tab can be hit, also the narrow ones, wherever the active one is.
     let mut active = MANY - 1;
     let mut clicks = Vec::new();
-    for wanted in [0, 1, 10, 19, 18, 9, 5] {
+    for wanted in [0, 1, 5, 9, 8, 4, 3] {
         let (left, right) = host.tab_among(wanted, MANY, active);
         let start = Instant::now();
         host.click(&shortcut, u16::midpoint(left, right), Button::Left);
@@ -2204,13 +2204,13 @@ fn twenty_tabs_stay_usable() {
     println!(
         "Explorer: {without:.0} MB in {processes} processes before, {with:.0} MB in {processes_now} with \
          {MANY} more windows, so {:.1} MB each",
-        (with - without) / 20.0
+        (with - without) / 10.0
     );
 
     // A middle-click closes only the tab it hits.
-    let (left, right) = host.tab_among(12, MANY, active);
+    let (left, right) = host.tab_among(6, MANY, active);
     host.click(&shortcut, u16::midpoint(left, right), Button::Middle);
-    soon("the 13th closed", || !is_explorer(ids[12]));
+    soon("the 7th closed", || !is_explorer(ids[6]));
     std::thread::sleep(Duration::from_millis(700));
     assert_eq!(ids.iter().filter(|w| is_explorer(**w)).count(), MANY - 1);
 

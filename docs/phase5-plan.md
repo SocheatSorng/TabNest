@@ -18,7 +18,7 @@ doesn't do, install it, and get their windows back if anything goes wrong.
 | 3 | Where is the installer built? | On GitHub, from a version tag, with a checksum and GitHub's proof of which commit it was built from. The other way is to upload the one from this PC, but then nobody can check what is in it |
 | 4 | Straight to 1.0.0? | No. First 0.9.0, marked as a pre-release. The owner downloads and installs it like a stranger would. 1.0.0 follows when nothing serious turns up |
 | 5 | How do people report problems? | GitHub Issues, with a form that asks for the version and the steps, and warns not to post folder names. Security problems go through GitHub's private reports. The owner answers when they want to; the README promises no support |
-| 6 | May the small desktop tests run without asking each time, as in phases 1 to 4? | Yes, with the same limits: only windows the test opened, at most five, and a notice just before. The 20-tab test, the long measurement in task 2, every Explorer restart, and installing or uninstalling are not included |
+| 6 | May the small desktop tests run without asking each time, as in phases 1 to 4? | Yes, with the same limits: only windows the test opened, at most five, and a notice just before. The 10-tab test, the long measurement in task 2, every Explorer restart, and installing or uninstalling are not included |
 
 ## Order
 
@@ -27,8 +27,8 @@ can't be undone.
 
 | # | Task | Done when |
 |---|---|---|
-| 1 | Finish what phase 4 left open | The 20-tab test passes. The owner updates while TabNest runs, then uninstalls, and the comparison with the snapshot finds nothing left behind |
-| 2 | Prove the release build | The phase 1 gate passes again: switching, opening and 100 crashes, with idle CPU and memory at 20 tabs. TABN-14 and TABN-42 are each fixed, or explained in **Known limits** |
+| 1 | Finish what phase 4 left open | The 10-tab test passes. The owner updates while TabNest runs, then uninstalls, and the comparison with the snapshot finds nothing left behind |
+| 2 | Prove the release build | The phase 1 gate passes again: switching, opening and 100 crashes, with idle CPU and memory at 10 tabs. TABN-14 and TABN-42 are each fixed, or explained in **Known limits** |
 | 3 | Security review of the whole program | The `security-auditor` agent reads everything, not only what changed. Every must-fix item is fixed, with a test |
 | | **Checkpoint** | The owner decides whether the program is good enough to show to others |
 | 4 | Documents for strangers | README with a picture (fake folder names), a recovery guide, `SECURITY.md`, a changelog and the license notices of the code TabNest contains, which the installer also installs. The docs test covers the new files |

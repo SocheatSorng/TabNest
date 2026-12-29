@@ -146,7 +146,8 @@ These numbers are starting targets. Phase 1 may show they need changing, and tha
 
 - Every feature in the "Version 1" column of the intent works on Windows 10 22H2.
 - The phase 1 gate still passes on the release build.
-- Idle CPU use averages below 0.5%, and memory stays below 60 MB with 20 tabs, not counting Explorer.
+- Idle CPU use averages below 0.5%, and memory stays below 60 MB with 10 tabs, not counting Explorer. (The
+  owner's choice on 2026-12-29: about ten is normal use. 20 tabs passed in phase 3.)
 - Pausing, quitting, crashing and uninstalling all leave normal Explorer windows.
 - The security review has no open must-fix items.
 
@@ -155,7 +156,7 @@ These numbers are starting targets. Phase 1 may show they need changing, and tha
 | Risk | Plan |
 |---|---|
 | A new window shows briefly before it becomes a tab | Measure in phase 1. The owner accepts an occasional flicker |
-| Every tab costs a full Explorer window's memory | Measure with 20 tabs and document it |
+| Every tab costs a full Explorer window's memory | Measured with 20 tabs in phase 3, and with 10 before the release |
 | The title bar already holds the Quick Access Toolbar | Test beside it in phase 1, else use the strip above |
 | Windows warns about the unsigned installer (SmartScreen) | Explain it in the README. Signing is a decision for phase 5 |
 | A Windows update changes Explorer | Desktop tests are rerun after major updates |
