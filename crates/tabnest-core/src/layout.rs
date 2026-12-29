@@ -68,6 +68,8 @@ const WITH_CROSS: i32 = 72;
 /// The active tab stays at least this wide, so its name can be read among many.
 const ACTIVE_TAB: i32 = 100;
 /// No tab shrinks below this to make room for the active one.
+/// The toolbar starts at most this far after the icon.
+const TOOLBAR_GAP: i32 = 24;
 const NARROWEST_TAB: i32 = 8;
 /// Title bar kept free so the window can still be dragged.
 const DRAG_SPACE: i32 = 60;
@@ -88,6 +90,37 @@ pub enum Spot {
     /// The × of a tab.
     Cross(usize),
     Plus,
+}
+
+/// Where a title bar is free after its icon and the small toolbar beside it. `is_empty` says whether
+/// nothing is at a distance from the window's left edge, or `None` if Explorer doesn't answer.
+///
+/// Headings like **Manage** over the picture tools come further to the right and don't count. The ribbon
+/// tab below them does the same, and the strip has to stay in one place when the user switches tabs.
+#[must_use]
+pub fn after_toolbar(
+    end: i32,
+    dpi: i32,
+    mut is_empty: impl FnMut(i32) -> Option<bool>,
+) -> Option<i32> {
+    const STEP: usize = 4;
+    let mut next = |from: i32, wanted: bool| {
+        for x in (from..end).step_by(STEP) {
+            if is_empty(x)? == wanted {
+                return Some(x);
+            }
+        }
+        Some(end)
+    };
+    let after_icon = next(0, true)?;
+    let toolbar = next(after_icon, false)?;
+    let left = if toolbar - after_icon <= scaled(TOOLBAR_GAP, dpi) {
+        next(toolbar, true)?
+    } else {
+        // The user has removed the buttons, or moved them below the ribbon.
+        after_icon
+    };
+    (left < end).then_some(left)
 }
 
 /// Fits `count` tabs and the **+** into the free part of a title bar. `None` if there is no
@@ -272,6 +305,25 @@ mod tests {
     #[test]
     fn tabs_grow_with_the_display_scale() {
         assert_eq!(strip(free(2000), 1, 192).unwrap().width, 460);
+    }
+
+    /// As measured on a real window: the icon ends at 27, the buttons are at 39 to 96.
+    #[test]
+    fn the_strip_starts_after_the_small_buttons_on_every_tab() {
+        let left = |taken: &[(i32, i32)]| {
+            after_toolbar(1230, 96, |x| {
+                Some(!taken.iter().any(|(from, to)| (*from..*to).contains(&x)))
+            })
+        };
+        let plain = left(&[(0, 27), (39, 96)]);
+        assert_eq!(plain, Some(96));
+        // The heading over the picture tools changes nothing.
+        assert_eq!(left(&[(0, 27), (39, 96), (237, 333)]), plain);
+        // Without the buttons there is more room, with or without the heading.
+        assert_eq!(left(&[(0, 27)]), Some(28));
+        assert_eq!(left(&[(0, 27), (237, 333)]), Some(28));
+        assert_eq!(left(&[(0, 1230)]), None);
+        assert_eq!(after_toolbar(1230, 96, |_| None), None);
     }
 
     #[test]

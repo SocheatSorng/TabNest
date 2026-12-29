@@ -31,6 +31,10 @@ name = "strip"
 required-features = ["desktop"]
 
 [[test]]
+name = "titlebar"
+required-features = ["desktop"]
+
+[[test]]
 name = "switching"
 required-features = ["desktop"]
 

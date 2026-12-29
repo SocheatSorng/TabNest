@@ -78,6 +78,10 @@ Until now that only happened once, at the end.
   Windows showed the Quick access tab again that was already there, at its normal size. **+** now always asks for a
   new window. The tests also showed that a new tab in a maximized window took the group to the display where
   Explorer had opened it. It now goes to the group's display, also with two new tabs in a row.
+- Also found by the owner that day: the strip covered the small title bar buttons on some tabs, and the tabs jumped
+  sideways between tabs. While Explorer shows **Picture Tools**, its window calls those buttons empty. The part of
+  the window that draws the ribbon still answers correctly, so TabNest now asks that one. The strip starts right
+  after the buttons on every tab and covers the **Manage** heading, which does the same as the ribbon tab below it.
 - Still open in task 8: the owner's install, day of use and uninstall.
 
 ## Design decisions

@@ -2,8 +2,8 @@
 
 use crate::explorer::handle;
 use tabnest_core::explorer::WindowId;
-use tabnest_core::layout::Area;
-use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
+use tabnest_core::layout::{self, Area};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE,
     DwmGetWindowAttribute,
@@ -15,10 +15,11 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowRect, GetWindowTextW, HTCAPTION, IsIconic,
-    IsWindowVisible, IsZoomed, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NCHITTEST,
-    WindowFromPoint,
+    EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowRect,
+    GetWindowTextW, HTCAPTION, IsIconic, IsWindowVisible, IsZoomed, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW, WM_NCHITTEST, WindowFromPoint,
 };
+use windows::core::BOOL;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -139,14 +140,14 @@ pub fn free_space(window: WindowId) -> Option<Area> {
     let top = frame.top.max(rect.top);
     let height = rect.top + buttons.bottom - top;
     let middle = top + height / 2;
-    // Explorer itself says what each point is, whatever toolbar buttons the user has added.
-    let step = 4;
+    // Explorer itself says what each point is, whatever toolbar buttons the user has added. The window
+    // calls them empty while it shows picture tools or the like, so ask the ribbon if there is one.
+    let part = ribbon(window, rect.top).unwrap_or(handle(window));
     let right = buttons.left;
-    let mut left = right;
-    while left - step > 0 && is_empty_title(window, rect.left + left - step, middle)? {
-        left -= step;
-    }
-    (left < right).then_some(Area {
+    let left = layout::after_toolbar(right, dpi(window), |x| {
+        is_empty_title(part, rect.left + x, middle)
+    })?;
+    Some(Area {
         left,
         top: top - rect.top,
         width: right - left,
@@ -154,14 +155,52 @@ pub fn free_space(window: WindowId) -> Option<Area> {
     })
 }
 
-fn is_empty_title(window: WindowId, x: i32, y: i32) -> Option<bool> {
+/// The part of the window that draws the ribbon and what is in the title bar.
+fn ribbon(window: WindowId, top: i32) -> Option<HWND> {
+    /// What to look for, and the result.
+    struct Search {
+        top: i32,
+        found: Option<HWND>,
+    }
+
+    /// Returns false when it is found, which ends the search.
+    extern "system" fn look(part: HWND, search: LPARAM) -> BOOL {
+        // SAFETY: `search` is the pointer passed below, which nothing else uses during the search.
+        let search = unsafe { &mut *(search.0 as *mut Search) };
+        let mut name = [0u16; 16];
+        // SAFETY: the buffer is live and its length is passed with it.
+        let length = unsafe { GetClassNameW(part, &mut name) };
+        let name = usize::try_from(length).ok().and_then(|n| name.get(..n));
+        let mut rect = RECT::default();
+        // SAFETY: `rect` is a live out-pointer.
+        let placed = unsafe { GetWindowRect(part, &raw mut rect) }.is_ok();
+        let in_title = placed && rect.top <= search.top + 8 && is_shown(WindowId(part.0 as isize));
+        if in_title && name.map(String::from_utf16_lossy).as_deref() == Some("NetUIHWND") {
+            search.found = Some(part);
+        }
+        search.found.is_none().into()
+    }
+
+    let mut search = Search { top, found: None };
+    // SAFETY: `search` is live during the call, and `look` is only called during it.
+    let _ = unsafe {
+        EnumChildWindows(
+            Some(handle(window)),
+            Some(look),
+            LPARAM((&raw mut search) as isize),
+        )
+    };
+    search.found
+}
+
+fn is_empty_title(part: HWND, x: i32, y: i32) -> Option<bool> {
     let point = (y << 16) | (x & 0xFFFF);
     let mut answer = 0;
     // SAFETY: the message carries only a point, and `answer` is a live out-pointer. The limit
     // keeps a stuck Explorer from blocking us.
     let answered = unsafe {
         SendMessageTimeoutW(
-            handle(window),
+            part,
             WM_NCHITTEST,
             WPARAM(0),
             LPARAM(point as isize),

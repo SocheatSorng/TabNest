@@ -29,8 +29,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PM_REMOVE, PeekMessageW, PostMessageW, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
     SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, WM_CHAR, WM_CLOSE,
     WM_CONTEXTMENU, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONUP, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
-    WindowFromPoint,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP, WS_EX_TOOLWINDOW, WS_POPUP,
+    WS_VISIBLE, WindowFromPoint,
 };
 use windows::core::{BSTR, Interface, Result, w};
 
@@ -671,6 +671,39 @@ fn running_windows(name: &str) -> usize {
         .filter(|end| end.contains("running window"))
         .and_then(|end| end.split(' ').next()?.parse().ok())
         .unwrap_or(0)
+}
+
+/// What Explorer says that each point of a line across the window is, as (from here on, answer).
+/// `y` counts from the window's top.
+#[must_use]
+pub fn answers_along(window: WindowId, y: i32) -> Vec<(i32, isize)> {
+    let Some(crate::titlebar::State::Normal(at) | crate::titlebar::State::Maximized(at)) =
+        crate::titlebar::state(window)
+    else {
+        return vec![];
+    };
+    let mut found: Vec<(i32, isize)> = vec![];
+    for x in (0..at.width).step_by(3) {
+        let point = ((at.top + y) << 16) | ((at.left + x) & 0xFFFF);
+        let mut answer = 0;
+        // SAFETY: the message carries only a point, and `answer` is a live out-pointer.
+        unsafe {
+            SendMessageTimeoutW(
+                handle(window),
+                WM_NCHITTEST,
+                WPARAM(0),
+                LPARAM(point as isize),
+                SMTO_ABORTIFHUNG,
+                200,
+                Some(&raw mut answer),
+            )
+        };
+        let answer = answer.cast_signed();
+        if found.last().is_none_or(|(_, last)| *last != answer) {
+            found.push((x, answer));
+        }
+    }
+    found
 }
 
 #[cfg(test)]
