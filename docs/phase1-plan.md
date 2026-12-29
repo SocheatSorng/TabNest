@@ -63,6 +63,19 @@ Results so far (2026-12-29, real Explorer windows):
 - The test windows ran in separate Explorer processes, because the tests started them. Windows opened
   the normal way share one. The gate should also cover that case.
 
+Gate results (2026-12-29, release build, 100 tries each):
+
+| Target | Result |
+|---|---|
+| Switching takes 100 ms or less in 95 of 100 | Passed: 95% within 35 ms, longest 37 ms, no flashes |
+| An opened folder is a tab within 250 ms in 95 of 100 | Passed: 100 of 100, longest 232 ms |
+| Ending TabNest abruptly brings back every window | Passed: 100 of 100, longest 91 ms. Places and taskbar buttons checked |
+| The strip follows the window | Passed for moving, maximizing, minimizing and restoring. Snapping and resizing by hand: tried by the owner, not measured |
+| Restarting Explorer | Not run yet. Needs the owner's OK |
+
+TABN-13 and TABN-14 didn't happen in these 100 openings. Their causes are still unknown. The test
+windows ran in separate Explorer processes, while everyday windows usually share one.
+
 Checkpoints with the owner: after task 3 (recovery works), after task 5 (a first look at the strip),
 and after task 7 (continue, change or stop).
 

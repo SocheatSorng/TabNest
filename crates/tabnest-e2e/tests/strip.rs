@@ -4,6 +4,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
+    clippy::indexing_slicing,
     reason = "in the helpers too, a panic is a failed test"
 )]
 
@@ -11,7 +12,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::{Signal, WindowId};
 use tabnest_core::layout::{Area, Place};
-use tabnest_e2e::kit::{DataFolder, TestWindow, wait_for};
+use tabnest_e2e::kit::{DataFolder, TestWindow, repeats, wait_for};
 use tabnest_win::com::Com;
 use tabnest_win::events::Watcher;
 use tabnest_win::explorer::{ask_if_folder, is_explorer};
@@ -214,12 +215,6 @@ fn everything_stays_lined_up() {
     soon("their buttons back", || on_taskbar() == before + 2);
 }
 
-/// `TABNEST_OPENINGS` changes this, for the phase 1 gate or to search for a rare failure.
-fn openings() -> usize {
-    let wanted = std::env::var("TABNEST_OPENINGS");
-    wanted.ok().and_then(|n| n.parse().ok()).unwrap_or(15)
-}
-
 struct Joined {
     window: WindowId,
     /// Until it lies exactly where the group is.
@@ -293,7 +288,7 @@ fn opened_folders_become_tabs() {
     soon("grouped", || host.strip_is_on(first.id));
     let (process, first_id) = (host.0.id(), first.id);
 
-    let times: Vec<Joined> = (0..openings())
+    let times: Vec<Joined> = (0..repeats("TABNEST_OPENINGS", 15))
         .map(|n| {
             let timer = std::thread::spawn(move || time_joining(process, first_id, group));
             // Its watcher must be listening before the window opens.
@@ -364,4 +359,49 @@ fn control_panel_is_left_alone() {
     assert!(place != Some(group), "it stayed on top of the group");
     assert!(host.strip() == strip, "the strip changed");
     assert!(state(first.id) == Some(group), "the group moved");
+}
+
+#[test]
+fn every_crash_gives_the_windows_back() {
+    let com = Com::start().unwrap();
+    let before = settled_taskbar(&com);
+    let windows = [(); 3].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for (window, at) in windows.iter().zip([60, 160, 260]) {
+        window.move_to(at, at).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let processes = windows.each_ref().map(|w| w.identity().unwrap().process);
+    println!(
+        "windows share one process: {}",
+        processes.iter().all(|p| *p == processes[0])
+    );
+    let places = || ids.map(|w| tabs::place(w).unwrap());
+    let old = places();
+    let data = DataFolder::new("crashes").unwrap();
+    let crashes = repeats("TABNEST_CRASHES", 5);
+    let mut times = Vec::new();
+    for n in 0..crashes {
+        let mut host = Host::start(&data, &ids);
+        soon("grouped", || {
+            host.strip_is_on(ids[0]) && ids.iter().all(|w| state(*w) == state(ids[0]))
+        });
+        soon("one button", || {
+            explorer_windows_on_taskbar(&com) == Ok(before + 1)
+        });
+        host.0.kill().unwrap();
+        let start = Instant::now();
+        let back = wait_for(|| {
+            let buttons = explorer_windows_on_taskbar(&com) == Ok(before + 3);
+            (places() == old && buttons).then_some(())
+        });
+        assert!(back.is_some(), "crash {n}: {:?}, not {old:?}", places());
+        times.push(start.elapsed().as_millis());
+    }
+    times.sort_unstable();
+    println!(
+        "{crashes} of {crashes} crashes gave everything back; ms: middle {}, longest {}",
+        times[crashes / 2],
+        times[crashes - 1]
+    );
 }

@@ -14,6 +14,13 @@ use tabnest_win::test_hooks;
 
 pub const PATIENCE: Duration = Duration::from_secs(10);
 
+/// How often to repeat something: `usual`, or what the variable says, for the phase 1 gate.
+#[must_use]
+pub fn repeats(variable: &str, usual: usize) -> usize {
+    let wanted = std::env::var(variable);
+    wanted.ok().and_then(|n| n.parse().ok()).unwrap_or(usual)
+}
+
 /// Tries until `check` gives an answer, or gives up after [`PATIENCE`].
 pub fn wait_for<T>(mut check: impl FnMut() -> Option<T>) -> Option<T> {
     let start = Instant::now();

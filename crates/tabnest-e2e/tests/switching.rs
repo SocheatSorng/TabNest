@@ -11,12 +11,11 @@
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use tabnest_core::recovery::Identity;
-use tabnest_e2e::kit::TestWindow;
+use tabnest_e2e::kit::{TestWindow, repeats};
 use tabnest_win::com::Com;
 use tabnest_win::tabs;
 use tabnest_win::test_hooks::{Shortcut, screen_colours, window_at};
 
-const SWITCHES: usize = 60;
 /// How long a finished picture must stay the same to count as finished.
 const STEADY: Duration = Duration::from_millis(120);
 
@@ -159,7 +158,7 @@ fn switching_is_quick() {
     }));
 
     // The second tab is in front at the start, and again after an even number of switches.
-    let timings: Vec<_> = (0..SWITCHES)
+    let timings: Vec<_> = (0..repeats("TABNEST_SWITCHES", 60))
         .map(|n| {
             let (new, old) = (n % 2, 1 - n % 2);
             press(&shortcut);
