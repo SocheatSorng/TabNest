@@ -45,7 +45,7 @@ Afterwards: apply to SignPath, and run the desktop tests again after each major 
 - TabNest was ended in Task Manager, or doesn't start.
 - The tabs or the icon are gone after an Explorer restart.
 - Uninstalling says that TabNest is still running.
-- How to remove everything by hand, with the exact files and the one registry value.
+- How to remove everything by hand, with the exact files and registry entries.
 
 Each step is tried on real windows that a test opened, or by the owner, before it goes into the guide.
 

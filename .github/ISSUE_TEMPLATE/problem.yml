@@ -1,0 +1,36 @@
+name: Something doesn't work
+description: Tell what you did and what happened.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If a folder window is missing, the [recovery guide](https://github.com/SocheatSorng/TabNest/blob/main/docs/recovery.md) brings it back.
+        **This page is public.** Please leave out folder names, and hide them in pictures.
+  - type: input
+    id: version
+    attributes:
+      label: Version of TabNest
+      description: In Windows Settings, under Apps & features.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do, step by step?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: display
+    attributes:
+      label: Displays
+      description: How many, and the scaling in Windows Settings, such as 100% or 150%.
+  - type: input
+    id: others
+    attributes:
+      label: Windows language, and other programs that change Explorer
