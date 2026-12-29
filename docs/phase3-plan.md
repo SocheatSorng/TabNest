@@ -67,7 +67,7 @@ There are no registry changes in this phase.
 | Explorer's title bar is not quite the colour we expect | Compare pictures of a test window in both themes, and copy what is really there |
 | Tabs that stay open through an Explorer restart | Still open (TABN-15), and not part of this phase. Settled before any public release |
 
-## Results so far
+## Results
 
 The 20-tab test ran once with the final look, on 2026-12-29:
 
@@ -75,3 +75,6 @@ The 20-tab test ran once with the final look, on 2026-12-29:
 - A click switched tabs in about 21 ms. Ctrl+Tab took 111 ms in the middle and 150 ms at most.
 - After a crash, all 19 windows still open had their taskbar button back within 263 ms.
 - Explorer itself used about 16 MB more for each open folder window, 321 MB for 20.
+
+The owner tried dragging with a real mouse, then the final look, dark mode, 125% and normal use, and
+reported that all is well.
