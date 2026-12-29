@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::{
     IFolderView, IPersistFolder2, IShellBrowser, IShellWindows, SHGetNameFromIDList,
     SID_STopLevelBrowser, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, ShellWindows,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetClassNameW};
 use windows::core::{Interface, Result};
 
 /// The window class of File Explorer (and of Control Panel, which shares it).
@@ -77,7 +77,8 @@ pub(crate) fn read(browser: &IDispatch) -> Result<ExplorerWindow> {
         let shell: IShellBrowser = browser
             .cast::<IServiceProvider>()?
             .QueryService(&SID_STopLevelBrowser)?;
-        let id = WindowId(shell.GetWindow()?.0 as isize);
+        // Explorer answers with the panel inside its window, so step up to the window itself.
+        let id = WindowId(GetAncestor(shell.GetWindow()?, GA_ROOT).0 as isize);
         let view: IFolderView = shell.QueryActiveShellView()?.cast()?;
         let folder: IPersistFolder2 = view.GetFolder()?;
         let items = folder.GetCurFolder()?;

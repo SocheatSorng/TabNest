@@ -40,7 +40,7 @@ impl<'a> TestWindow<'a> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("tabnest-test-{}-{number}", std::process::id());
-        let root = std::env::temp_dir().join(name);
+        let root = std::env::temp_dir().join(&name);
         std::fs::create_dir(&root).map_err(|e| e.to_string())?;
         std::fs::create_dir(root.join("inner")).map_err(|e| e.to_string())?;
 
@@ -62,7 +62,9 @@ impl<'a> TestWindow<'a> {
                 id: window.id,
                 root,
             }),
-            None => Err("the test window did not appear".into()),
+            None => Err(format!(
+                "the test window did not appear; close any window named {name} by hand"
+            )),
         }
     }
 
