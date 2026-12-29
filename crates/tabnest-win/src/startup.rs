@@ -191,5 +191,11 @@ mod tests {
         startup.set(false).unwrap();
         assert_eq!(startup.status(), Status::Off);
         startup.set(false).unwrap();
+
+        // Task Manager's note can outlive the value.
+        write_switch(&switches, 3);
+        assert_eq!(startup.status(), Status::Off);
+        startup.set(true).unwrap();
+        assert_eq!(startup.status(), Status::SwitchedOff);
     }
 }

@@ -1,5 +1,10 @@
-//! The rules for `installer/tabnest.iss`. It writes to the registry and deletes files, so a change that
-//! breaks one of these must fail at once. It is only read here, never run.
+//! The rules for `installer/tabnest.iss`. It writes to the registry and deletes files, so whatever is not
+//! listed here is refused. It is only read here, never run.
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "in the helpers too, a panic is a failed test"
+)]
 
 mod common;
 
@@ -7,181 +12,308 @@ use common::{read, root};
 
 const SCRIPT: &str = "installer/tabnest.iss";
 
-/// The script without comments, line by line.
-fn lines() -> Vec<String> {
-    let text = read(SCRIPT);
-    let lines = text.lines().map(str::trim);
-    let used = lines.filter(|l| !l.is_empty() && !l.starts_with(';') && !l.starts_with('{'));
-    used.map(str::to_owned).collect()
+/// Every section, once, in this order.
+const SECTIONS: [&str; 8] = [
+    "[setup]",
+    "[tasks]",
+    "[files]",
+    "[icons]",
+    "[registry]",
+    "[run]",
+    "[uninstalldelete]",
+    "[code]",
+];
+
+/// These sections are exactly like this.
+const CONTENTS: [(&str, &[&str]); 6] = [
+    (
+        "[tasks]",
+        &[
+            r#"Name: "startup"; Description: "Start TabNest with &Windows"; Flags: unchecked; Check: IsFirstInstall"#,
+        ],
+    ),
+    (
+        "[files]",
+        &[
+            r#"Source: "..\target\release\tabnest.exe"; DestDir: "{app}"; Flags: ignoreversion"#,
+            r#"Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion"#,
+        ],
+    ),
+    (
+        "[icons]",
+        &[r#"Name: "{userprograms}\TabNest"; Filename: "{app}\tabnest.exe""#],
+    ),
+    (
+        "[registry]",
+        &[
+            r#"Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TabNest"; ValueData: """{app}\tabnest.exe"""; Tasks: startup"#,
+        ],
+    ),
+    (
+        "[run]",
+        &[
+            r#"Filename: "{app}\tabnest.exe"; Description: "Start TabNest now. The folders that are open become tabs"; Flags: postinstall nowait skipifsilent; Check: not IsAdmin"#,
+        ],
+    ),
+    (
+        "[uninstalldelete]",
+        &[
+            r#"Type: files; Name: "{localappdata}\TabNest\settings.txt""#,
+            r#"Type: files; Name: "{localappdata}\TabNest\settings.tmp""#,
+            r#"Type: files; Name: "{localappdata}\TabNest\recovery.txt""#,
+            r#"Type: files; Name: "{localappdata}\TabNest\recovery.tmp""#,
+            r#"Type: files; Name: "{localappdata}\TabNest\tabnest.lock""#,
+            r#"Type: dirifempty; Name: "{localappdata}\TabNest""#,
+        ],
+    ),
+];
+
+/// These must be there, among other settings.
+const SETUP: [&str; 6] = [
+    "PrivilegesRequired=lowest",
+    r"DefaultDirName={localappdata}\Programs\TabNest",
+    "DisableDirPage=yes",
+    "UsePreviousAppDir=no",
+    // Inno Setup could otherwise offer to close Explorer.
+    "CloseApplications=no",
+    "RestartApplications=no",
+];
+
+/// Every word the code may use, besides text in quotes. So a call to anything else fails.
+const WORDS: &str = "const var begin end if then not and exit true false function procedure \
+    boolean integer string tuninstallstep result code path needsrestart installed command \
+    runkey switchkey stillrunning isfirstinstall quittabnest preparetoinstall leavenothingbehind \
+    curuninstallstepchanged curuninstallstep usuninstall abort \
+    fileexists expandconstant exec sw_hide ewwaituntilterminated extracttemporaryfile \
+    suppressiblemsgbox mberror mb_ok idok comparetext \
+    regquerystringvalue regdeletevalue hkcu";
+
+/// The lines of a script by section, without comments.
+fn sections(script: &str) -> Vec<(String, Vec<String>)> {
+    let mut found: Vec<(String, Vec<String>)> = vec![(String::new(), vec![])];
+    for line in script.lines().map(str::trim) {
+        if line.starts_with('[') {
+            found.push((line.to_lowercase(), vec![]));
+        } else if !line.is_empty() && !line.starts_with(';') {
+            found.last_mut().unwrap().1.push(line.to_owned());
+        }
+    }
+    found
 }
 
-/// The lines of one section.
-fn section(name: &str) -> Vec<String> {
-    let title = format!("[{name}]");
-    let all = lines();
-    let after = all.iter().skip_while(|l| **l != title).skip(1);
-    after.take_while(|l| !l.starts_with('[')).cloned().collect()
+/// Pascal code without `{ comments }`, and with every text in quotes replaced by `''`.
+fn bare(code: &str) -> String {
+    let (mut bare, mut quoted, mut comment) = (String::new(), false, false);
+    for letter in code.chars() {
+        match letter {
+            '\'' if !comment => {
+                quoted = !quoted;
+                bare.push(letter);
+            }
+            '{' if !quoted => comment = true,
+            '}' if comment => comment = false,
+            _ if quoted || comment => {}
+            _ => bare.push(letter.to_ascii_lowercase()),
+        }
+    }
+    bare
 }
 
-#[test]
-fn it_installs_for_one_user_without_administrator_rights() {
-    let setup = section("Setup");
-    for rule in [
-        "PrivilegesRequired=lowest",
-        r"DefaultDirName={localappdata}\Programs\TabNest",
-        "DisableDirPage=yes",
-    ] {
-        assert!(setup.iter().any(|line| line == rule), "{rule}");
+/// What is wrong with a script, if anything.
+fn check(script: &str) -> Result<(), String> {
+    let sections = sections(script);
+    let names: Vec<_> = sections.iter().skip(1).map(|(n, _)| n.as_str()).collect();
+    if names != SECTIONS {
+        return Err(format!("sections: {names:?}"));
     }
-    let text = lines().join("\n").to_lowercase();
-    for word in [
-        "privilegesrequiredoverridesallowed",
-        "hklm",
-        "hka",
-        "hkcr",
-        "hkey_local_machine",
-        "{common",
-        "{auto",
-        "{sys",
-        "{win",
-        "{pf",
-        "runas",
-        "shellexec",
-    ] {
-        assert!(!text.contains(word), "{word}");
-    }
-}
-
-#[test]
-fn it_never_closes_other_programs() {
-    let setup = section("Setup");
-    for rule in ["CloseApplications=no", "RestartApplications=no"] {
-        assert!(setup.iter().any(|line| line == rule), "{rule}");
-    }
-    let text = lines().join("\n").to_lowercase();
-    for word in [
-        "taskkill",
-        "explorer.exe",
-        "restartreplace",
-        "alwaysrestart",
-    ] {
-        assert!(!text.contains(word), "{word}");
-    }
-    // The only thing it runs by itself asks TabNest to quit.
-    let code = section("Code").join("\n");
-    assert_eq!(code.matches("Exec(").count(), 1);
-    assert!(code.contains("Exec(Path, 'quit', '', SW_HIDE, ewWaitUntilTerminated, Code)"));
-    assert!(read("crates/tabnest/src/main.rs").contains(r#"only == "quit""#));
-}
-
-/// Both ways, `TabNest` puts every folder window back before its file is replaced or removed.
-#[test]
-fn it_stops_if_tabnest_does_not_quit() {
-    let code = section("Code").join("\n");
-    let part = |name: &str| {
-        let (_, after) = code.split_once(&format!("function {name}")).unwrap();
-        after.split("\nend;").next().unwrap().to_owned()
+    let lines = |name: &str| {
+        let found = sections.iter().find(|(n, _)| n == name);
+        found.map(|(_, lines)| lines.clone()).unwrap()
     };
-    let install = part("PrepareToInstall");
-    assert!(install.contains("if not QuitTabNest("));
-    assert!(install.contains("Result := 'TabNest is still running"));
-    let uninstall = part("InitializeUninstall");
-    assert!(uninstall.contains("Result := (not FileExists(Installed)) or QuitTabNest(Installed);"));
+    for (name, wanted) in CONTENTS {
+        if lines(name) != wanted {
+            return Err(format!("{name} is not as listed"));
+        }
+    }
+    let start = lines("");
+    if start.len() != 3 || !start[0].starts_with("#ifndef") || start[2] != "#endif" {
+        return Err("something before the first section".into());
+    }
+
+    let setup = lines("[setup]");
+    for rule in SETUP {
+        let (key, _) = rule.split_once('=').unwrap();
+        let prefix = format!("{}=", key.to_lowercase());
+        let same: Vec<_> = setup
+            .iter()
+            .filter(|l| l.to_lowercase().starts_with(&prefix))
+            .collect();
+        if same != [rule] {
+            return Err(format!("{key}: {same:?}"));
+        }
+    }
+    for line in &setup {
+        let line = line.to_lowercase();
+        let bad = ["privilegesrequiredoverridesallowed", "alwaysrestart"];
+        if bad.iter().any(|key| line.starts_with(key)) || line.starts_with('#') {
+            return Err(line);
+        }
+    }
+
+    let code = bare(&lines("[code]").join("\n"));
+    let words = code.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    for word in words.filter(|w| w.starts_with(|c: char| c.is_ascii_alphabetic())) {
+        if !WORDS.split_whitespace().any(|known| known == word) {
+            return Err(format!("the code uses {word}"));
+        }
+    }
+    for odd in ['#', '$'] {
+        if code.contains(odd) {
+            return Err(format!("the code uses {odd}"));
+        }
+    }
+    check_code(&lines("[code]").join("\n"))
 }
 
-#[test]
-fn it_deletes_only_what_tabnest_made() {
-    let mut names: Vec<_> = section("UninstallDelete")
-        .iter()
-        .map(|line| {
-            let name = line.split("Name: ").nth(1).unwrap().trim_matches('"');
-            let kind = line.split(';').next().unwrap();
-            let folder = name == r"{localappdata}\TabNest";
-            assert_eq!(kind == "Type: dirifempty", folder, "{line}");
-            assert_eq!(kind == "Type: files", !folder, "{line}");
-            name.strip_prefix(r"{localappdata}\TabNest")
-                .unwrap()
-                .trim_start_matches('\\')
-                .to_owned()
-        })
-        .collect();
-    names.sort();
-    let made = [
-        "",
-        "recovery.tmp",
-        "recovery.txt",
-        "settings.tmp",
-        "settings.txt",
-        "tabnest.lock",
-    ];
-    assert_eq!(names, made);
-    // The program's own names for them.
-    for (file, name) in [
-        ("tabnest-core/src/recovery.rs", "recovery.txt"),
-        ("tabnest-core/src/settings.rs", "settings.txt"),
-        ("tabnest/src/session.rs", "tabnest.lock"),
-    ] {
-        let source = read(&format!("crates/{file}"));
-        assert!(source.contains(&format!("\"{name}\"")), "{file}");
-    }
-    let text = lines().join("\n");
-    for word in [
-        "filesandordirs",
-        "recursesubdirs",
-        "DelTree",
-        "DeleteFile",
-        "RemoveDir",
-        "[InstallDelete]",
-        "*",
-    ] {
-        assert!(!text.contains(word), "{word}");
-    }
-}
-
-/// The value is written and removed in the same place, and in the same form, as by the program.
-#[test]
-fn it_changes_the_same_registry_value_as_the_program() {
-    let run = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    let switches = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-    let program = read("crates/tabnest-win/src/startup.rs");
-    assert!(program.contains(&format!("r\"{run}\"")));
-    assert!(program.contains(&format!("r\"{switches}\"")));
-    let written = section("Registry");
-    let line = format!(
-        "Root: HKCU; Subkey: \"{run}\"; ValueType: string; ValueName: \"TabNest\"; \
-         ValueData: \"\"\"{{app}}\\tabnest.exe\"\"\"; Tasks: startup"
-    );
-    assert_eq!(written, [line]);
-
-    let code = section("Code").join("\n");
-    assert!(code.contains(&format!("RunKey = '{run}';")));
-    assert!(code.contains(&format!("SwitchKey = '{switches}';")));
-    let removed: Vec<_> = code.lines().filter(|l| l.contains("RegDelete")).collect();
-    assert_eq!(
-        removed,
-        [
+/// The order of things: every folder window is back before anything is replaced or removed.
+fn check_code(code: &str) -> Result<(), String> {
+    let part = |name: &str| {
+        let after = code.split_once(name).map(|(_, after)| after)?;
+        // Up to the next one, because a block inside also finishes with `end;`.
+        let after = after.split("\nfunction ").next()?;
+        after.split("\nprocedure ").next().map(str::to_owned)
+    };
+    let in_order = |name: &str, wanted: &[&str]| {
+        let mut rest = part(name).ok_or(format!("no {name}"))?;
+        for step in wanted {
+            let (_, after) = rest.split_once(step).ok_or(format!("{name}: {step}"))?;
+            rest = after.to_owned();
+        }
+        Ok::<_, String>(())
+    };
+    in_order(
+        "function QuitTabNest(",
+        &["Exec(Path, 'quit', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);"],
+    )?;
+    in_order(
+        "function PrepareToInstall(",
+        &[
+            r"CompareText(ExpandConstant('{app}'), ExpandConstant('{localappdata}\Programs\TabNest')) <> 0 then",
+            "Result := 'TabNest can only be installed in its own folder.';\nexit;",
+            r"if not QuitTabNest(ExpandConstant('{tmp}\tabnest.exe')) then",
+            "Result := StillRunning;",
+        ],
+    )?;
+    in_order(
+        "procedure LeaveNothingBehind;",
+        &[
+            "if not FileExists(Installed) then",
+            "Abort;",
+            "if not QuitTabNest(Installed) then",
+            "Abort;",
+            "if RegQueryStringValue(HKCU, RunKey, 'TabNest', Command) and",
+            "(CompareText(Command, '\"' + Installed + '\"') <> 0) then\nexit;",
             "RegDeleteValue(HKCU, RunKey, 'TabNest');",
-            "RegDeleteValue(HKCU, SwitchKey, 'TabNest');"
-        ]
-    );
-    // Not if another copy wrote it.
-    let (check, _) = code.split_once("RegDeleteValue").unwrap();
-    assert!(check.contains("CompareText(Command, '\"' + ExpandConstant('{app}\\tabnest.exe')"));
-    for word in ["RegWrite", "RegDeleteKey"] {
-        assert!(!code.contains(word), "{word}");
+            "RegDeleteValue(HKCU, SwitchKey, 'TabNest');",
+        ],
+    )?;
+    // After the question, not before it.
+    in_order(
+        "procedure CurUninstallStepChanged(",
+        &["if CurUninstallStep = usUninstall then\nLeaveNothingBehind;"],
+    )?;
+    for (call, times) in [("Exec(", 1), ("RegDeleteValue(", 2), ("Abort;", 2)] {
+        if code.matches(call).count() != times {
+            return Err(format!("{call} not {times} times"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_installer_keeps_every_rule() {
+    assert_eq!(check(&read(SCRIPT)), Ok(()));
+}
+
+/// The check itself has to notice each of these.
+#[test]
+fn a_script_that_breaks_a_rule_is_refused() {
+    let good = read(SCRIPT);
+    let add = |to: &str, line: &str| good.replacen(to, &format!("{to}\n{line}"), 1);
+    let change = |from: &str, to: &str| {
+        assert!(good.contains(from), "{from}");
+        good.replacen(from, to, 1)
+    };
+    let bad = [
+        add("[Run]", r#"Filename: "powershell.exe""#),
+        add("[Files]", r#"Source: "x"; DestDir: "{sys}""#),
+        add(
+            "[Icons]",
+            r#"Name: "{commondesktop}\TabNest"; Filename: "x""#,
+        ),
+        add(
+            "[UninstallDelete]",
+            r#"Type: filesandordirs; Name: "{app}""#,
+        ),
+        add("[Registry]", r"Root: HKLM; Subkey: x"),
+        format!("{good}\n[UninstallRun]\nFilename: \"x\""),
+        format!("{good}\n[uninstalldelete]\nType: files; Name: \"x\""),
+        add("begin", "deltree('x', True, True, True);"),
+        add("begin", "{ hidden } DelTree('x', True, True, True);"),
+        add("begin", "ExecAsOriginalUser('x', '', '', 0, 0, Code);"),
+        add("begin", "RegDeleteKeyIncludingSubkeys(HKCU, RunKey);"),
+        add("begin", "RegDeleteValue(HKCU, RunKey, 'Other');"),
+        add("[Setup]", "PrivilegesRequiredOverridesAllowed=dialog"),
+        add("[Setup]", "closeapplications=yes"),
+        add("[Setup]", "#include \"x.iss\""),
+        change("PrivilegesRequired=lowest", "PrivilegesRequired=admin"),
+        change("CloseApplications=no", "CloseApplications=yes"),
+        change("; Check: not IsAdmin", ""),
+        change("  if not QuitTabNest(Installed) then", "  if False then"),
+        change(
+            "CurUninstallStep = usUninstall",
+            "CurUninstallStep = usPostUninstall",
+        ),
+        change(" and (Code = 0)", ""),
+    ];
+    for (number, script) in bad.iter().enumerate() {
+        assert_ne!(script, &good, "{number} changes nothing");
+        assert!(check(script).is_err(), "{number} was accepted");
+    }
+}
+
+/// The value and the files are the ones that the program itself uses.
+#[test]
+fn it_removes_what_the_program_makes() {
+    let program = read("crates/tabnest-win/src/startup.rs");
+    let script = read(SCRIPT);
+    for (name, key) in [
+        ("RunKey", r"Software\Microsoft\Windows\CurrentVersion\Run"),
+        (
+            "SwitchKey",
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+        ),
+    ] {
+        assert!(program.contains(&format!("r\"{key}\"")), "{name}");
+        assert!(script.contains(&format!("{name} = '{key}';")), "{name}");
+    }
+    for (file, name) in [
+        ("tabnest-core/src/recovery.rs", "\"recovery.txt\""),
+        ("tabnest-core/src/settings.rs", "\"settings.txt\""),
+        ("tabnest/src/session.rs", "\"tabnest.lock\""),
+        ("tabnest/src/main.rs", "only == \"quit\""),
+        ("tabnest/src/main.rs", ".join(\"TabNest\")"),
+    ] {
+        assert!(read(&format!("crates/{file}")).contains(name), "{name}");
     }
 }
 
 #[test]
 fn it_accepts_the_same_windows_version_as_the_program() {
     let build = tabnest_core::support::SUPPORTED_BUILD;
-    let setup = section("Setup");
-    for rule in [
-        format!("MinVersion=10.0.{build}"),
-        format!("OnlyBelowVersion=10.0.{}", build + 1),
-    ] {
-        assert!(setup.contains(&rule), "{rule}");
-    }
+    let script = read(SCRIPT);
+    assert!(script.contains(&format!("\nMinVersion=10.0.{build}\n")));
+    assert!(script.contains(&format!("\nOnlyBelowVersion=10.0.{}\n", build + 1)));
 }
 
 /// `tools/ui-harness` draws it. Copy `out/tabnest.ico` here if the icon changes.

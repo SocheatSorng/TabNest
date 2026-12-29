@@ -1069,6 +1069,18 @@ fn another_copy_can_ask_it_to_quit() {
     println!("ms until the windows were back: {}", late.as_millis());
     assert!(late < Duration::from_secs(1), "too late: {late:?}");
     assert!(running(&data.name()).is_none());
+
+    // Closing only the strip would hide the other tab, so that quits as well.
+    let mut host = Host::start(&data, &ids);
+    soon("grouped again", || {
+        host.has_tabs(2) && state(ids[1]) == places[0]
+    });
+    let (strip, _) = host.strip_id().unwrap();
+    tabnest_win::test_hooks::close(strip).unwrap();
+    soon("it quits", || host.0.try_wait().unwrap().is_some());
+    soon("every window is back again", || {
+        ids.map(state) == places && explorer_windows_on_taskbar(&com) == Ok(before + 2)
+    });
 }
 
 #[test]

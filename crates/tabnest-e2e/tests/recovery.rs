@@ -8,6 +8,8 @@
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+use tabnest::session::quit;
 use tabnest_core::explorer::WindowId;
 use tabnest_e2e::kit::{DataFolder, TestWindow, wait_for};
 use tabnest_win::com::Com;
@@ -27,6 +29,16 @@ fn start(data: &DataFolder, windows: &[WindowId]) -> (Child, u32) {
         .read_line(&mut line)
         .unwrap();
     (host, line.trim().parse().unwrap())
+}
+
+/// Force-ends this test's own guard.
+fn end(guard: u32) {
+    let ended = Command::new("taskkill")
+        .args(["/F", "/PID", &guard.to_string()])
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(ended.success());
 }
 
 /// Waits until the taskbar shows exactly `count` Explorer windows.
@@ -67,16 +79,20 @@ fn buttons_come_back_however_tabnest_ends() {
 
     let (mut host, guard) = start(&data, &windows);
     assert!(taskbar_shows(&com, grouped));
-    let ended = Command::new("taskkill")
-        .args(["/F", "/PID", &guard.to_string()])
-        .stdout(Stdio::null())
-        .status()
-        .unwrap();
-    assert!(ended.success());
+    end(guard);
     host.kill().unwrap();
     host.wait().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(300));
     assert!(taskbar_shows(&com, grouped), "nothing left to repair");
+    // The uninstaller asks this before it deletes the record, and nothing is running any more.
+    assert!(quit(&data.name(), data.path(), Duration::from_secs(5)));
+    assert!(taskbar_shows(&com, normal), "back before uninstalling");
+
+    let (mut host, guard) = start(&data, &windows);
+    assert!(taskbar_shows(&com, grouped));
+    end(guard);
+    host.kill().unwrap();
+    host.wait().unwrap();
     let (mut host, _) = start(&data, &[]);
     assert!(taskbar_shows(&com, normal), "back at the next start");
     drop(host.stdin.take());

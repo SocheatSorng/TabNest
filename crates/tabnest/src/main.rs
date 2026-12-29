@@ -53,29 +53,41 @@ fn is_supported() -> bool {
     tabnest_win::version::current().is_some_and(WindowsVersion::is_supported)
 }
 
-/// Asks a running copy to quit. It is also fine if there is none.
+/// Where the recovery record and the settings are.
+#[cfg(windows)]
+fn data_folder() -> std::io::Result<std::path::PathBuf> {
+    let data = std::env::var_os("LOCALAPPDATA").ok_or(std::io::ErrorKind::NotFound)?;
+    Ok(std::path::Path::new(&data).join("TabNest"))
+}
+
+/// Asks a running copy to quit, and makes sure that every folder is a normal window again.
 #[cfg(windows)]
 fn quit() -> bool {
     let limit = std::time::Duration::from_secs(20);
-    tabnest_win::tray::running(NAME).is_none_or(|first| first.quit(limit))
+    data_folder().is_ok_and(|folder| tabnest::session::quit(NAME, &folder, limit))
 }
 
 /// Runs the tabs until the user quits. Returns whether that ended well.
 #[cfg(windows)]
 fn start() -> bool {
     let ended = run();
-    if ended.is_err() {
-        tabnest_win::tray::tell(
-            "TabNest has stopped because of a problem. Your folders are normal windows again. \
-             You can start TabNest again.",
-        );
-    }
-    ended.is_ok()
+    let message = match &ended {
+        Ok(()) => return true,
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            "TabNest is already running, or still starting. Look for its icon beside the clock."
+        }
+        Err(_) => {
+            "TabNest has stopped because of a problem. If a folder window is missing from the taskbar, \
+             start TabNest again to bring it back."
+        }
+    };
+    tabnest_win::tray::tell(message);
+    false
 }
 
 #[cfg(windows)]
 fn run() -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind};
+    use std::io::Error;
     use tabnest_win::titlebar::{State, state};
 
     let com = tabnest_win::com::Com::start().map_err(Error::other)?;
@@ -86,9 +98,8 @@ fn run() -> std::io::Result<()> {
         windows.sort_by_key(|w| state(*w) == Some(State::Minimized));
         windows
     };
-    let data = std::env::var_os("LOCALAPPDATA").ok_or(ErrorKind::NotFound)?;
     let setup = tabnest::app::Setup {
-        folder: &std::path::Path::new(&data).join("TabNest"),
+        folder: &data_folder()?,
         name: NAME,
         open_folders: &open_folders,
         open_new: &tabnest_win::launch::open_default_folder,

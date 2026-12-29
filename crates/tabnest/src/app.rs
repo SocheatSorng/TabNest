@@ -163,6 +163,9 @@ pub fn run(setup: &Setup, history: &mut History) -> io::Result<()> {
                 bar.update(&mut app.care);
             }
             app.claim_shortcuts();
+            if app.paused {
+                app.care.session.retry_release();
+            }
             app.tray.show(app.paused);
             updated = Instant::now();
         }
@@ -233,9 +236,14 @@ impl App<'_> {
             // Hides the strip, and gives the shortcuts back at the next look.
             bar.update(&mut self.care);
         }
-        let released = self.care.session.release_all().is_ok();
-        let event = if released { "paused" } else { "paused badly" };
-        self.care.history.note(event, 0);
+        if self.care.session.release_all() {
+            self.care.history.note("paused", 0);
+        } else {
+            self.care.history.note("paused badly", 0);
+            self.tray.say(
+                "Some folders may miss their taskbar button for a moment. TabNest keeps trying.",
+            );
+        }
         self.paused = true;
     }
 
@@ -293,16 +301,15 @@ impl App<'_> {
         let changed = match startup.status() {
             Status::On => startup.set(false),
             Status::Off => startup.set(true),
-            // That was the user's own choice, in a place that belongs to Windows.
-            Status::SwitchedOff => {
-                self.tray.say(
-                    "Task Manager has switched this off. Turn TabNest on there, under Startup.",
-                );
-                return;
-            }
+            Status::SwitchedOff => Ok(()),
         };
         if changed.is_err() {
             self.tray.say("Windows didn't let TabNest change this.");
+        } else if startup.status() == Status::SwitchedOff {
+            // Asked again, because an old note can still be there. It was the user's own choice, in a place
+            // that belongs to Windows.
+            self.tray
+                .say("Task Manager has switched this off. Turn TabNest on there, under Startup.");
         }
     }
 

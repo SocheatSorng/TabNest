@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, GetWindow, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
     IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, RegisterClassW, RegisterWindowMessageW,
     SM_CXDRAG, SM_CYDRAG, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_HOTKEY,
+    SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_CLOSE, WM_HOTKEY,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER,
     WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -534,6 +534,8 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
                 Some(tab) => shared.window(tab).map_or(0, |window| window.0),
             }));
         }
+        // Without its strip a window would have hidden tabs, so closing one means quitting.
+        WM_CLOSE => with(window, |shared| shared.asks.push(Ask::Stop)),
         other if other != 0 && other == taskbar_message() => {
             with(window, |shared| shared.new_taskbar = true);
         }

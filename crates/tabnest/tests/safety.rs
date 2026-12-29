@@ -24,7 +24,7 @@ const FORBIDDEN_CALLS: [&str; 12] = [
 ];
 
 /// In-Explorer events, administrator rights, machine-wide settings and the network.
-const FORBIDDEN_WORDS: [&str; 9] = [
+const FORBIDDEN_WORDS: [&str; 11] = [
     "WINEVENT_INCONTEXT",
     "HKEY_LOCAL_MACHINE",
     "requireAdministrator",
@@ -34,6 +34,8 @@ const FORBIDDEN_WORDS: [&str; 9] = [
     "Win32_Networking",
     "WinHttp",
     "WinSock",
+    "WinInet",
+    "InternetOpen",
 ];
 
 /// Everything that ends up in the program: sources, build scripts, manifests, dependencies.
@@ -108,7 +110,12 @@ fn uses(word: &str) -> Vec<String> {
     let mut found = Vec::new();
     for file in program_files() {
         if !file.contains("e2e") && !file.contains("test_hooks") {
-            let times = read(&file).matches(word).count();
+            // Tests come last in every file.
+            let text = read(&file);
+            let program = text
+                .split_once("#[cfg(test)]\nmod tests")
+                .map_or(text.as_str(), |(program, _)| program);
+            let times = program.matches(word).count();
             found.extend(vec![file; times]);
         }
     }
@@ -128,8 +135,8 @@ fn the_registry_is_written_in_one_place_only() {
         assert!(uses(word).iter().all(|file| file == place), "{word}");
         assert_eq!(program(word), 1, "{word}");
     }
-    assert_eq!(program("RegDeleteTree"), 0);
     let others = [
+        "RegDeleteTree",
         "RegCreateKey",
         "RegOpenKey",
         "RegSetValue",
@@ -152,6 +159,31 @@ fn no_other_program_is_started() {
     assert_eq!(
         uses("ShellExecuteExW(&"),
         ["crates/tabnest-win/src/launch.rs"]
+    );
+    for word in ["ShellExecuteW", "ShellExecuteA", "CreateProcess", "WinExec"] {
+        assert!(uses(word).is_empty(), "{word}");
+    }
+}
+
+/// It writes its own two small files and never deletes one. The uninstaller does that, by name.
+#[test]
+fn the_program_deletes_no_files() {
+    for word in [
+        "remove_file",
+        "remove_dir",
+        "DeleteFile",
+        "RemoveDirectory",
+        "SHFileOperation",
+        "IFileOperation",
+    ] {
+        assert!(uses(word).is_empty(), "{word}");
+    }
+    assert_eq!(
+        uses("fs::rename("),
+        [
+            "crates/tabnest-core/src/recovery.rs",
+            "crates/tabnest-core/src/settings.rs"
+        ]
     );
 }
 

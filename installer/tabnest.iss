@@ -19,6 +19,7 @@ VersionInfoVersion={#Version}
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\TabNest
 DisableDirPage=yes
+UsePreviousAppDir=no
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\tabnest.exe
 
@@ -57,7 +58,8 @@ Name: "{userprograms}\TabNest"; Filename: "{app}\tabnest.exe"
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TabNest"; ValueData: """{app}\tabnest.exe"""; Tasks: startup
 
 [Run]
-Filename: "{app}\tabnest.exe"; Description: "Start TabNest now. The folders that are open become tabs"; Flags: postinstall nowait skipifsilent
+; Not if the user started this as administrator: TabNest would then have those rights too.
+Filename: "{app}\tabnest.exe"; Description: "Start TabNest now. The folders that are open become tabs"; Flags: postinstall nowait skipifsilent; Check: not IsAdmin
 
 [UninstallDelete]
 ; Only what TabNest itself wrote, by name. The folder stays if anything else is in it.
@@ -73,6 +75,7 @@ const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   { Where Task Manager notes that it switched a program off. }
   SwitchKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
+  StillRunning = 'TabNest is still running, or could not put every folder window back. Click its icon beside the clock, choose Quit TabNest, and try again.';
 
 function IsFirstInstall: Boolean;
 begin
@@ -90,32 +93,44 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+  if CompareText(ExpandConstant('{app}'), ExpandConstant('{localappdata}\Programs\TabNest')) <> 0 then
+  begin
+    Result := 'TabNest can only be installed in its own folder.';
+    exit;
+  end;
   { With the new program, because the running one may not come from this installer. }
   ExtractTemporaryFile('tabnest.exe');
   if not QuitTabNest(ExpandConstant('{tmp}\tabnest.exe')) then
-    Result := 'TabNest is still running and did not quit. Click its icon beside the clock, choose Quit TabNest, and try again.';
+    Result := StillRunning;
 end;
 
-function InitializeUninstall: Boolean;
+{ Nothing may be removed before every folder window is back, or the record of them would be lost. }
+procedure LeaveNothingBehind;
 var
-  Installed: String;
+  Installed, Command: String;
 begin
   Installed := ExpandConstant('{app}\tabnest.exe');
-  Result := (not FileExists(Installed)) or QuitTabNest(Installed);
-  if not Result then
-    SuppressibleMsgBox('TabNest is still running and did not quit. Click its icon beside the clock, choose Quit TabNest, and try again.', mbError, MB_OK, IDOK);
-end;
-
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var
-  Command: String;
-begin
-  if CurUninstallStep <> usUninstall then
-    exit;
+  if not FileExists(Installed) then
+  begin
+    SuppressibleMsgBox('The TabNest program is missing, so it cannot check your folder windows. Run the TabNest installer again, then uninstall.', mbError, MB_OK, IDOK);
+    Abort;
+  end;
+  if not QuitTabNest(Installed) then
+  begin
+    SuppressibleMsgBox(StillRunning, mbError, MB_OK, IDOK);
+    Abort;
+  end;
   { A copy somewhere else may have written this value. Then it isn't ours to remove. }
   if RegQueryStringValue(HKCU, RunKey, 'TabNest', Command) and
-     (CompareText(Command, '"' + ExpandConstant('{app}\tabnest.exe') + '"') <> 0) then
+     (CompareText(Command, '"' + Installed + '"') <> 0) then
     exit;
   RegDeleteValue(HKCU, RunKey, 'TabNest');
   RegDeleteValue(HKCU, SwitchKey, 'TabNest');
+end;
+
+{ This step comes after the user said yes, and before anything is removed. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    LeaveNothingBehind;
 end;

@@ -19,7 +19,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, EndMenu,
     FindWindowW, GetSystemMetrics, GetWindowThreadProcessId, HICON, ICONINFO, MB_ICONINFORMATION,
-    MB_SETFOREGROUND, MessageBoxW, PostMessageW, RegisterClassW, SM_CXSMICON, WM_APP,
+    MB_SETFOREGROUND, MessageBoxW, PostMessageW, RegisterClassW, SM_CXSMICON, WM_APP, WM_CLOSE,
     WM_CONTEXTMENU, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
@@ -247,7 +247,8 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
             opens.then_some(Ask::Menu(x, y))
         }
         HELLO => Some(Ask::Hello),
-        QUIT => {
+        // Closing the window would leave the tabs running without an icon, so it means the same.
+        QUIT | WM_CLOSE => {
             // An open menu would keep everything waiting.
             // SAFETY: takes nothing. Without a menu it fails harmlessly.
             let _ = unsafe { EndMenu() };
@@ -298,7 +299,7 @@ fn delete(bitmap: HBITMAP) {
 /// A copy of `TabNest` that is already running.
 pub struct Running(HWND);
 
-/// Finds the copy with this name, if the same user is running one.
+/// Finds the copy with this name on this desktop.
 #[must_use]
 pub fn running(name: &str) -> Option<Running> {
     // SAFETY: fixed text and a name that outlives the call.
@@ -414,5 +415,10 @@ mod tests {
         let watcher = crate::events::Watcher::start().unwrap();
         let _ = watcher.wait(Duration::from_millis(50));
         assert_eq!(tray.asks(), [Ask::Hello, Ask::Quit]);
+
+        other.post(WM_CLOSE).unwrap();
+        let _ = watcher.wait(Duration::from_millis(50));
+        assert_eq!(tray.asks(), [Ask::Quit], "closing means quitting");
+        assert!(running(&name).is_some(), "the window is gone too early");
     }
 }

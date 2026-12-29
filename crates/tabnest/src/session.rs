@@ -44,10 +44,10 @@ impl Session {
     /// Repairs whatever an earlier run left behind, then starts the guard.
     ///
     /// # Errors
-    /// If another copy is running, or the data folder or guard can't be used.
+    /// `WouldBlock` if another copy is running. Others if the data folder or guard can't be used.
     pub fn start(folder: &Path) -> io::Result<Self> {
         fs::create_dir_all(folder)?;
-        let lock = lock(folder)?;
+        let lock = lock(folder, LOCK_LIMIT)?;
         let mut record = Record::load(folder);
         let taskbar = first_taskbar()?;
         repair(&mut record, &taskbar)?;
@@ -78,12 +78,18 @@ impl Session {
         repair_some(&mut self.record, &self.taskbar, |w| w == window)
     }
 
-    /// Puts every window back as it was and stops caring for them.
-    ///
-    /// # Errors
-    /// If the record can't be written. The windows are then put back again at the end.
-    pub fn release_all(&mut self) -> io::Result<()> {
-        repair(&mut self.record, &self.taskbar)
+    /// Puts every window back as it was and stops caring for them. Returns whether all of it worked.
+    pub fn release_all(&mut self) -> bool {
+        repair(&mut self.record, &self.taskbar).is_ok() && self.record.windows().is_empty()
+    }
+
+    /// Tries again to let go of windows that `release_all` couldn't. The user may have moved them since,
+    /// so only their buttons come back, not their places.
+    pub fn retry_release(&mut self) {
+        let taskbar = &self.taskbar;
+        let _ = self.record.retain(|entry| {
+            tabs::still_exists(&entry.identity) && taskbar.add(entry.identity.window).is_err()
+        });
     }
 
     /// Gives a tab a place of its own, with a taskbar button. It stays in care, and this place is now
@@ -212,9 +218,37 @@ pub fn guard(folder: &Path) -> io::Result<()> {
     let mut byte = [0];
     // Nothing is ever sent. A read only returns when the other end is gone.
     while matches!(pipe.read(&mut byte), Ok(1)) {}
-    let _lock = lock(folder)?;
+    let _lock = lock(folder, LOCK_LIMIT)?;
     let taskbar = Taskbar::connect().map_err(io::Error::other)?;
     repair(&mut Record::load(folder), &taskbar)
+}
+
+/// Asks the running copy, if there is one, to quit, and makes sure that every window is back. Returns
+/// false if a copy still runs or a window isn't back. Then nothing of `TabNest` may be removed.
+#[must_use]
+pub fn quit(name: &str, folder: &Path, limit: Duration) -> bool {
+    let ended = tabnest_win::tray::running(name).is_none_or(|first| first.quit(limit));
+    ended && finish(folder, LOCK_LIMIT).is_ok()
+}
+
+/// Puts back what is still recorded, for example after both processes were force-ended.
+fn finish(folder: &Path, limit: Duration) -> io::Result<()> {
+    if !folder.exists() {
+        return Ok(());
+    }
+    // A copy that is still starting has no icon yet, but it holds the lock.
+    let _lock = lock(folder, limit)?;
+    let mut record = Record::load(folder);
+    record.retain(|entry| tabs::still_exists(&entry.identity))?;
+    if record.windows().is_empty() {
+        return Ok(());
+    }
+    repair(&mut record, &Taskbar::connect().map_err(io::Error::other)?)?;
+    if record.windows().is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other("a window isn't back"))
+    }
 }
 
 fn first_taskbar() -> io::Result<Taskbar> {
@@ -230,13 +264,13 @@ fn first_taskbar() -> io::Result<Taskbar> {
     }
 }
 
-fn lock(folder: &Path) -> io::Result<File> {
+fn lock(folder: &Path, limit: Duration) -> io::Result<File> {
     let file = File::create(folder.join("tabnest.lock"))?;
     let start = Instant::now();
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) if start.elapsed() < LOCK_LIMIT => {
+            Err(TryLockError::WouldBlock) if start.elapsed() < limit => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(error) => return Err(error.into()),
@@ -268,4 +302,61 @@ fn repair_some(
         }
         taskbar.add(window.window).is_err()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Data(PathBuf);
+
+    impl Data {
+        fn new(name: &str) -> Self {
+            let name = format!("tabnest-session-{}-{name}", std::process::id());
+            let folder = std::env::temp_dir().join(name);
+            fs::create_dir(&folder).unwrap();
+            Self(folder)
+        }
+    }
+
+    impl Drop for Data {
+        fn drop(&mut self) {
+            for file in ["recovery.txt", "tabnest.lock"] {
+                let _ = fs::remove_file(self.0.join(file));
+            }
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    const SHORT: Duration = Duration::from_millis(50);
+
+    #[test]
+    fn without_a_data_folder_nothing_is_left_to_do() {
+        let folder = std::env::temp_dir().join("tabnest-session-that-never-was");
+        assert!(finish(&folder, SHORT).is_ok());
+        assert!(!folder.exists(), "it made one");
+    }
+
+    #[test]
+    fn a_copy_that_is_still_starting_counts_as_running() {
+        let data = Data::new("lock");
+        let held = lock(&data.0, SHORT).unwrap();
+        let refused = finish(&data.0, SHORT).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+        drop(held);
+        assert!(finish(&data.0, SHORT).is_ok());
+    }
+
+    #[test]
+    fn windows_that_are_gone_need_no_repair() {
+        let data = Data::new("gone");
+        let gone = Identity {
+            window: WindowId(1),
+            process: 1,
+            started: 1,
+        };
+        Record::load(&data.0).add(gone).unwrap();
+        assert!(finish(&data.0, SHORT).is_ok());
+        assert_eq!(Record::load(&data.0).windows(), []);
+    }
 }

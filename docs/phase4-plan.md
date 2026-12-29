@@ -64,6 +64,17 @@ Until now that only happened once, at the end.
 - Task 7: `.\build.ps1` makes an installer of about 2 MB. It is built and its rules are tested, but nobody has
   run it yet. Uninstalling also removes the note that Task Manager keeps if it switched TabNest off, because
   nothing should stay behind. If another copy of TabNest wrote the startup value, that value stays.
+- Task 8, safety review on 2026-12-29: nothing critical or high, three medium and six low findings. All nine are
+  fixed:
+  - Quitting, updating and uninstalling now succeed only when no copy runs and every recorded window is back,
+    also after both processes were force-ended. Uninstalling needs the program for that, so it stops if
+    `tabnest.exe` is missing.
+  - The uninstaller asks TabNest to quit after the user said yes, not before.
+  - Closing the hidden window or a strip from outside means quitting.
+  - A pause that didn't fully work says so and keeps trying. The other messages say what really happened.
+  - The installer refuses any other folder, and doesn't start TabNest if it was run as administrator.
+  - The installer's tests now list everything it may do, and prove that 21 bad scripts are refused.
+- Still open in task 8: the owner's install, day of use and uninstall.
 
 ## Design decisions
 
