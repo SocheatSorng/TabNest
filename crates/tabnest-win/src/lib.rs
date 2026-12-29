@@ -5,6 +5,7 @@
 pub mod com;
 pub mod events;
 pub mod explorer;
+pub mod tabs;
 #[cfg(feature = "test-hooks")]
 pub mod test_hooks;
 pub mod version;

@@ -34,11 +34,12 @@ and after task 7 (continue, change or stop).
 time and window class, and all must match before TabNest touches a window.
 
 **Recovery record.** It is written to disk before a window is changed, not after. It holds window
-numbers and positions, never folder names. It is a plain text file with a version number, so an old
+and process numbers, never folder names. Positions are added in task 5, when TabNest first resizes a
+window. It is a plain text file with a version number, so an old
 format is never read as a new one.
 
-**Guard process.** The same exe started in a second mode. It waits for the main process to end, repairs
-the windows and exits. It does nothing else.
+**Guard process.** The same exe started in a second mode. It holds a pipe from the main process, which
+Windows closes however that process ends. Then it repairs the windows and exits. It does nothing else.
 
 **Hide or stack:**
 

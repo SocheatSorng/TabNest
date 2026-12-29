@@ -10,6 +10,7 @@ repository = "https://github.com/SocheatSorng/TabNest"
 publish = false
 
 [workspace.dependencies]
+tabnest = { path = "crates/tabnest", version = "0.1.0" }
 tabnest-core = { path = "crates/tabnest-core", version = "0.1.0" }
 tabnest-win = { path = "crates/tabnest-win", version = "0.1.0" }
 windows = "0.101.0"

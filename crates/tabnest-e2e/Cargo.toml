@@ -9,13 +9,22 @@ publish.workspace = true
 
 [features]
 # Opens and closes windows on the screen, so it is never on by default.
-desktop = ["dep:tabnest-core", "dep:tabnest-win", "tabnest-win/test-hooks"]
+desktop = ["dep:tabnest", "dep:tabnest-core", "dep:tabnest-win", "tabnest-win/test-hooks"]
 
 [dependencies]
 tabnest-core = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+tabnest = { workspace = true, optional = true }
 tabnest-win = { workspace = true, optional = true }
+
+[[bin]]
+name = "test-host"
+required-features = ["desktop"]
+
+[[test]]
+name = "recovery"
+required-features = ["desktop"]
 
 [[test]]
 name = "desktop"

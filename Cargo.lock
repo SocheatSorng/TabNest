@@ -47,6 +47,7 @@ version = "0.1.0"
 name = "tabnest-e2e"
 version = "0.1.0"
 dependencies = [
+ "tabnest",
  "tabnest-core",
  "tabnest-win",
 ]

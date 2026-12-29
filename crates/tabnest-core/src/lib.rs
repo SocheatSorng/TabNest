@@ -2,4 +2,5 @@
 #![forbid(unsafe_code)]
 
 pub mod explorer;
+pub mod recovery;
 pub mod support;

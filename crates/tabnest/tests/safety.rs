@@ -92,6 +92,8 @@ fn unsafe_code_stays_in_the_windows_crate() {
     for file in [
         "crates/tabnest-core/src/lib.rs",
         "crates/tabnest-e2e/src/lib.rs",
+        "crates/tabnest-e2e/src/bin/test-host.rs",
+        "crates/tabnest/src/lib.rs",
         "crates/tabnest/src/main.rs",
     ] {
         assert!(read(file).contains("#![forbid(unsafe_code)]"), "{file}");
