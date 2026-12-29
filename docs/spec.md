@@ -69,7 +69,7 @@ crates/tabnest-win/   Every Windows API call, and all unsafe code
 crates/tabnest/       The program: strip, tray icon, settings, guard process
 crates/tabnest-e2e/   (Phase 1) Tests that drive real Explorer windows on throwaway folders
 tools/ui-harness/     (Phase 3) Draws the strip with fake tabs for screenshots
-installer/            (Phase 4) Inno Setup script
+installer/            Inno Setup script and the icon file
 docs/                 Intent, this spec, one plan per phase, recovery guide
 ```
 

@@ -38,6 +38,73 @@ fn pixel((x, y): (u32, u32), size: u32, paused: bool) -> u32 {
     0xFF00_0000 | red << 16 | green << 8 | blue
 }
 
+/// The sizes inside the program and its icon file. Windows shrinks or grows the nearest one.
+const SIZES: [u8; 7] = [16, 20, 24, 32, 40, 48, 64];
+
+/// One picture as Windows stores it in icon files and programs.
+pub struct Image {
+    pub size: u8,
+    pub bytes: Vec<u8>,
+}
+
+impl Image {
+    fn new(size: u8) -> Self {
+        let width = u32::from(size);
+        let mut bytes = Vec::new();
+        // The header. Its height counts the picture and the mask after it.
+        for number in [40, width, width * 2, 32 << 16 | 1, 0, 0, 0, 0, 0, 0] {
+            bytes.extend(number.to_le_bytes());
+        }
+        // From the bottom row up.
+        for row in pixels(width, false).chunks_exact(usize::from(size)).rev() {
+            bytes.extend(row.iter().flat_map(|pixel| pixel.to_le_bytes()));
+        }
+        // An empty mask, because the picture says what is see-through. Its rows fill up 32 bits.
+        bytes.extend(std::iter::repeat_n(
+            0,
+            usize::from(size.div_ceil(32)) * 4 * usize::from(size),
+        ));
+        Self { size, bytes }
+    }
+
+    /// How a list of pictures describes this one. Only the number at the end differs between a file and
+    /// a program.
+    #[must_use]
+    pub fn entry(&self) -> [u8; 12] {
+        let [a, b, c, d] = u32::try_from(self.bytes.len()).unwrap_or(0).to_le_bytes();
+        [self.size, self.size, 0, 0, 1, 0, 32, 0, a, b, c, d]
+    }
+}
+
+#[must_use]
+pub fn images() -> Vec<Image> {
+    SIZES.into_iter().map(Image::new).collect()
+}
+
+/// What such a list starts with.
+#[must_use]
+pub fn list_start(images: &[Image]) -> [u8; 6] {
+    let count = u8::try_from(images.len()).unwrap_or(0);
+    [0, 0, 1, 0, count, 0]
+}
+
+/// The whole icon file, for the installer.
+#[must_use]
+pub fn file() -> Vec<u8> {
+    let images = images();
+    let mut bytes = list_start(&images).to_vec();
+    let mut start = bytes.len() + images.len() * 16;
+    for image in &images {
+        bytes.extend(image.entry());
+        bytes.extend(u32::try_from(start).unwrap_or(0).to_le_bytes());
+        start += image.bytes.len();
+    }
+    for image in images {
+        bytes.extend(image.bytes);
+    }
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,6 +120,23 @@ mod tests {
                 assert!(solid * 2 > picture.len(), "{size}: {solid} solid pixels");
             }
         }
+    }
+
+    #[test]
+    fn the_file_lists_every_picture_where_it_is() {
+        let file = file();
+        let number = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!(file[..6], [0, 0, 1, 0, 7, 0]);
+        let mut end = 6 + 7 * 16;
+        for (n, size) in SIZES.into_iter().enumerate() {
+            let entry = 6 + n * 16;
+            assert_eq!(file[entry], size);
+            assert_eq!(number(entry + 12), end, "{size} starts there");
+            assert_eq!(number(end), 40, "{size} has a header");
+            assert_eq!(number(end + 4), usize::from(size));
+            end += number(entry + 8);
+        }
+        assert_eq!(end, file.len());
     }
 
     #[test]

@@ -230,6 +230,9 @@ fn main() -> io::Result<()> {
         png::encode(sheet.width, &sheet.pixels),
     )?;
     println!("tools/ui-harness/out/icons.png");
+    // A test compares the installer's copy with this one.
+    std::fs::write(out.join("tabnest.ico"), tabnest_core::icon::file())?;
+    println!("tools/ui-harness/out/tabnest.ico");
     Ok(())
 }
 

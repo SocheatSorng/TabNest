@@ -61,6 +61,9 @@ Until now that only happened once, at the end.
   with their strip, and both icons came back. The first run failed after that, at a key press of the
   test itself, which it no longer needs. The second run passed to the end: one taskbar button while the windows
   were tabs, and two after quitting. That settles TABN-15, open since phase 1.
+- Task 7: `.\build.ps1` makes an installer of about 2 MB. It is built and its rules are tested, but nobody has
+  run it yet. Uninstalling also removes the note that Task Manager keeps if it switched TabNest off, because
+  nothing should stay behind. If another copy of TabNest wrote the startup value, that value stays.
 
 ## Design decisions
 

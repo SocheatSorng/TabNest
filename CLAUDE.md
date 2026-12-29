@@ -19,7 +19,8 @@ Intent: [docs/intent/explorer-tabs.md](docs/intent/explorer-tabs.md). Spec and p
 - Pictures of the strip with fake tabs, in `tools/ui-harness/out/`:
   `cargo run -p tabnest-ui-harness --features pictures`
 - Dependency audit: `cargo deny check`
-- Everything, plus a release exe: `./build.ps1`
+- Everything, plus a release exe and the installer: `./build.ps1`. It installs nothing. Only the owner runs the
+  installer or uninstaller
 - Hooks: `pre-commit run --all-files`
 
 ## Safety rules

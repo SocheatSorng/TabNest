@@ -13,5 +13,8 @@ tabnest-core.workspace = true
 [target.'cfg(windows)'.dependencies]
 tabnest-win.workspace = true
 
+[build-dependencies]
+tabnest-core.workspace = true
+
 [lints]
 workspace = true

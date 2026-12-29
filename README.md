@@ -3,7 +3,7 @@
 Windows 11-style tabs for the real Windows 10 File Explorer.
 
 **Status: early development.** Tabs open, close, switch and can be dragged, and folders you open become
-tabs. An icon beside the clock pauses it and holds the settings. An installer is missing. The plan is in the [spec](docs/spec.md).
+tabs. An icon beside the clock pauses it and holds the settings. There is no public release yet. The plan is in the [spec](docs/spec.md).
 
 ## What it will do
 
@@ -17,7 +17,8 @@ tabs. An icon beside the clock pauses it and holds the settings. An installer is
 Windows 10 22H2 (build 19045), 64-bit. Other versions are refused.
 
 To build it you also need [Rust](https://rustup.rs) (stable), the Visual Studio 2022 C++ build tools,
-and [cargo-deny](https://github.com/EmbarkStudios/cargo-deny).
+[cargo-deny](https://github.com/EmbarkStudios/cargo-deny), and
+[Inno Setup 6](https://jrsoftware.org/isinfo.php) for the installer.
 
 ## Run, test and build
 
@@ -28,9 +29,19 @@ In your project folder:
 | Run it. The folders that are open become tabs | `cargo run -p tabnest` |
 | Stop it from a terminal | `cargo run -p tabnest -- quit` |
 | Test | `cargo test --workspace --locked` |
-| Everything, plus a release exe in `dist\` | `.\build.ps1` |
+| Everything, plus the program and its installer in `dist\` | `.\build.ps1` |
 
-There is no installer yet. It comes in phase 4.
+## Install, update and uninstall
+
+Run `TabNest-<version>-setup.exe` from `dist\`. It installs TabNest for your account only and doesn't ask for
+administrator rights.
+
+- **Windows may warn you** that it protected your PC, because the installer isn't signed. If you built it
+  yourself, choose **More info**, then **Run anyway**.
+- **To update**, run the newer installer. It asks a running TabNest to quit first, so your folders become
+  normal windows. Your settings stay.
+- **To uninstall**, use **Apps & features** in Windows Settings. It asks TabNest to quit in the same way, then
+  removes the program, its settings and the startup value.
 
 ## Using the tabs
 
