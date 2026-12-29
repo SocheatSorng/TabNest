@@ -76,5 +76,5 @@ The 20-tab test ran once with the final look, on 2026-12-29:
 - After a crash, all 19 windows still open had their taskbar button back within 263 ms.
 - Explorer itself used about 16 MB more for each open folder window, 321 MB for 20.
 
-The owner tried dragging with a real mouse, then the final look, dark mode, 125% and normal use, and
-reported that all is well.
+The owner tried dragging with a real mouse, and later reported that all is well with the final look. That
+was on the same day, so the full day of use is still to come. TABN-14 stays open until then.
