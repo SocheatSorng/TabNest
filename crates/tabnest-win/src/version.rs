@@ -1,7 +1,11 @@
-//! Reads the real Windows version.
+//! Reads the real Windows version, and whether this program has administrator rights.
 
 use tabnest_core::support::WindowsVersion;
 use windows::Wdk::System::SystemServices::RtlGetVersion;
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION_TYPE, TokenElevationType, TokenElevationTypeFull,
+};
 use windows::Win32::System::SystemInformation::{OSVERSIONINFOEXW, OSVERSIONINFOW};
 
 /// `VER_NT_WORKSTATION`: a desktop edition of Windows, not Server.
@@ -27,6 +31,31 @@ pub fn current() -> Option<WindowsVersion> {
     })
 }
 
+/// Whether the user chose **Run as administrator**. False if Windows gives every program these rights,
+/// because then there is no other way to start one.
+#[must_use]
+pub fn runs_as_administrator() -> bool {
+    elevation() == Some(TokenElevationTypeFull)
+}
+
+fn elevation() -> Option<TOKEN_ELEVATION_TYPE> {
+    // -4, what Windows calls GetCurrentProcessToken: a fixed value that needs no closing.
+    let token = HANDLE(std::ptr::without_provenance_mut(usize::MAX - 3));
+    let mut kind = TOKEN_ELEVATION_TYPE::default();
+    let mut written = 0;
+    // SAFETY: `kind` and `written` are live and writable, and 4 is the size of `kind`.
+    let known = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevationType,
+            Some((&raw mut kind).cast()),
+            4,
+            &raw mut written,
+        )
+    };
+    known.is_ok().then_some(kind)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -35,5 +64,11 @@ mod tests {
     fn reads_a_real_build_number() {
         let version = current().unwrap();
         assert!(version.build > 10_000, "{version:?}");
+    }
+
+    #[test]
+    fn windows_says_which_rights_this_program_has() {
+        let kind = elevation().unwrap();
+        assert!((1..=3).contains(&kind.0), "{kind:?}");
     }
 }

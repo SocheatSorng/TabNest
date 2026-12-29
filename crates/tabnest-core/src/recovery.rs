@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 const HEADER: &str = "tabnest-recovery 2";
 const FILE: &str = "recovery.txt";
 
-/// Tells one window from every other, even after Windows reuses its number.
+/// Tells one window from every other, also if another process gets its number later. Within one process Windows
+/// changes the number on each reuse, so a mix-up is very unlikely.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Identity {
     pub window: WindowId,
@@ -86,6 +87,21 @@ impl Record {
             return Ok(());
         }
         entry.before = Some(place);
+        self.replace(windows)
+    }
+
+    /// The windows are back in their places. Only their taskbar buttons are left to do.
+    ///
+    /// # Errors
+    /// If the record can't be written.
+    pub fn forget_places(&mut self) -> io::Result<()> {
+        if self.windows.iter().all(|entry| entry.before.is_none()) {
+            return Ok(());
+        }
+        let mut windows = self.windows.clone();
+        for entry in &mut windows {
+            entry.before = None;
+        }
         self.replace(windows)
     }
 

@@ -33,11 +33,25 @@ can't be undone.
 | | **Checkpoint** | The owner decides whether the program is good enough to show to others |
 | 4 | Documents for strangers | README with a picture (fake folder names), a recovery guide, `SECURITY.md`, a changelog and the license notices of the code TabNest contains, which the installer also installs. The docs test covers the new files |
 | 5 | First push | A search of all files and the history finds no personal details. The owner creates the empty repo and says yes to the push. Every workflow is green, with causes fixed and no check switched off |
-| 6 | Release workflow | A tag on `main` that matches the version builds, tests and makes the installer. The part that may publish runs none of the repo's own code. A wrong tag is refused |
+| 6 | Release workflow | A tag on `main` that matches the version builds, tests and makes the installer. The part that may publish runs none of the repo's own code. A wrong tag is refused. It names one exact Rust version and uses no cache from other runs |
 | 7 | 0.9.0, pre-release | After the owner's yes. The owner downloads it, installs it over the current version and uses it for a few days. The checksum and the proof are right |
 | 8 | 1.0.0 | After the owner's yes. The spec's success criteria are ticked off one by one |
 
 Afterwards: apply to SignPath, and run the desktop tests again after each major Windows 10 update.
+
+## Results
+
+- Task 3, security review of the whole program on 2026-12-29: nothing critical or high, one medium and six low
+  findings, all fixed.
+  - A window whose display is gone was put back where that display had been. It now goes to the nearest one, however
+    TabNest ends.
+  - After a crash the windows' places come back at once, also while Explorer is restarting. Only their buttons wait
+    for the taskbar.
+  - Windows' own DLLs are only loaded from its own folder, never from beside the program.
+  - TabNest refuses to run as administrator.
+  - A release build no longer names the folder of whoever built it, and the build checks that.
+  - The tests of the installer and of the safety rules missed some ways to break a rule. They now refuse those too,
+    and compare the parts of Windows that the finished program uses with a fixed list.
 
 ## What the recovery guide answers
 

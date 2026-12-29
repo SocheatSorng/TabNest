@@ -19,6 +19,9 @@ fn main() -> io::Result<()> {
     println!("cargo::rustc-link-arg-bins=/MANIFEST:EMBED");
     println!("cargo::rustc-link-arg-bins=/MANIFESTINPUT:{folder}/tabnest.manifest");
 
+    // Windows' own DLLs only from its own folder, never from beside the program.
+    println!("cargo::rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+
     let out = std::env::var_os("OUT_DIR").ok_or(io::ErrorKind::NotFound)?;
     let file = Path::new(&out).join("tabnest.res");
     std::fs::write(&file, resources())?;

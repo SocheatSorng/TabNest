@@ -28,6 +28,10 @@ fn main() -> ExitCode {
             tray::tell("TabNest needs Windows 10 22H2.");
             false
         }
+        [] if tabnest_win::version::runs_as_administrator() => {
+            tray::tell("TabNest doesn't run as administrator. Start it normally.");
+            false
+        }
         [] => match tray::running(NAME) {
             Some(first) => {
                 first.hello();

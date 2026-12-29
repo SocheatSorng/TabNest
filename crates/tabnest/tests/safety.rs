@@ -1,6 +1,8 @@
 //! The "Never" rules in `docs/spec.md`, as tests. Never weaken one to make it pass.
 
 mod common;
+#[cfg(windows)]
+mod exe;
 
 use common::{read, repo_files};
 use std::process::Command;
@@ -24,13 +26,17 @@ const FORBIDDEN_CALLS: [&str; 12] = [
 ];
 
 /// In-Explorer events, administrator rights, machine-wide settings and the network.
-const FORBIDDEN_WORDS: [&str; 11] = [
+const FORBIDDEN_WORDS: [&str; 15] = [
     "WINEVENT_INCONTEXT",
     "HKEY_LOCAL_MACHINE",
     "requireAdministrator",
     "highestAvailable",
     "\"runas\"",
     "std::net",
+    "net::",
+    "TcpStream",
+    "UdpSocket",
+    "ToSocketAddrs",
     "Win32_Networking",
     "WinHttp",
     "WinSock",
@@ -42,10 +48,15 @@ const FORBIDDEN_WORDS: [&str; 11] = [
 fn program_files() -> Vec<String> {
     let files: Vec<String> = repo_files()
         .into_iter()
-        .filter(|f| f == "Cargo.toml" || (f.starts_with("crates/") && !f.contains("/tests/")))
+        .filter(|f| f == "Cargo.toml" || (f.starts_with("crates/") && !is_a_test(f)))
         .collect();
     assert!(files.iter().any(|f| f == "crates/tabnest/src/main.rs"));
     files
+}
+
+/// `crates/<name>/tests/...`, and no other folder of that name.
+fn is_a_test(file: &str) -> bool {
+    file.split('/').nth(2) == Some("tests")
 }
 
 #[test]
@@ -62,7 +73,7 @@ fn source_never_injects_code_hooks_input_or_uses_the_network() {
 #[cfg(windows)]
 #[test]
 fn compiled_program_imports_no_injection_or_input_hooks() {
-    let exe = std::fs::read(env!("CARGO_BIN_EXE_tabnest")).unwrap();
+    let exe = exe::bytes();
     let has = |name: &str| exe.windows(name.len()).any(|part| part == name.as_bytes());
     assert!(has("RtlGetVersion"), "import names are not readable");
     for name in FORBIDDEN_CALLS {
@@ -70,10 +81,63 @@ fn compiled_program_imports_no_injection_or_input_hooks() {
     }
 }
 
+/// None of these reaches the network. A new one needs a look at what it is for.
+#[cfg(windows)]
+#[test]
+fn compiled_program_uses_only_these_parts_of_windows() {
+    const KNOWN: [&str; 14] = [
+        "advapi32.dll",
+        "api-ms-win-core-synch-l1-2-0.dll",
+        "bcryptprimitives.dll",
+        "combase.dll",
+        "d2d1.dll",
+        "dwmapi.dll",
+        "dwrite.dll",
+        "gdi32.dll",
+        "kernel32.dll",
+        "ntdll.dll",
+        "ole32.dll",
+        "oleaut32.dll",
+        "shell32.dll",
+        "user32.dll",
+    ];
+    let exe = exe::Exe::new();
+    let used = exe.dlls();
+    assert!(used.len() > 5, "{used:?}");
+    for dll in used {
+        assert!(KNOWN.contains(&dll.as_str()), "the exe uses {dll}");
+    }
+}
+
+/// Otherwise a `dwmapi.dll` beside the exe, for example in Downloads, would run inside it.
+#[cfg(windows)]
+#[test]
+fn compiled_program_loads_dlls_only_from_windows_itself() {
+    const SYSTEM32: u16 = 0x800;
+    assert_eq!(exe::Exe::new().load_flags(), SYSTEM32);
+}
+
+/// Only for the exe that is given to others: `build.ps1` and CI name it.
+#[cfg(windows)]
+#[test]
+fn released_program_holds_no_personal_paths() {
+    if std::env::var_os(exe::RELEASED).is_none() {
+        return;
+    }
+    let text = String::from_utf8_lossy(&exe::bytes()).to_lowercase();
+    // Built in pieces, for the test about the repository.
+    let folder = [":", "users", ""].join("\\");
+    if let Some(at) = text.find(&folder) {
+        let from = text.floor_char_boundary(at.saturating_sub(2));
+        let to = text.ceil_char_boundary((at + 90).min(text.len()));
+        panic!("{:?}", text.get(from..to));
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn compiled_program_asks_for_no_administrator_rights() {
-    let exe = std::fs::read(env!("CARGO_BIN_EXE_tabnest")).unwrap();
+    let exe = exe::bytes();
     let text = String::from_utf8_lossy(&exe);
     assert!(text.contains(r#"level="asInvoker""#), "manifest missing");
     assert!(text.contains("PerMonitorV2"), "scaling support missing");
@@ -98,6 +162,14 @@ fn windows_are_closed_from_one_place_only() {
     assert_eq!(uses(".close_others("), ["crates/tabnest/src/app.rs"; 2]);
     let app = read("crates/tabnest/src/app.rs");
     assert_eq!(app.matches("self.cross.closed(").count(), 2);
+    // Imported, and handled by three windows of TabNest's own. Only the one in `tabs` is sent, and the
+    // third time there is a comment.
+    let mut mentions = uses("WM_CLOSE");
+    mentions.sort();
+    let wanted = [("emoji_box", 2), ("strip", 2), ("tabs", 3), ("tray", 2)];
+    let wanted =
+        wanted.map(|(name, times)| vec![format!("crates/tabnest-win/src/{name}.rs"); times]);
+    assert_eq!(mentions, wanted.concat());
     assert_eq!(uses("WM_CLOSE, WPARAM"), ["crates/tabnest-win/src/tabs.rs"]);
     for word in [
         "SC_CLOSE",
@@ -117,9 +189,15 @@ fn uses(word: &str) -> Vec<String> {
         if !file.contains("e2e") && !file.contains("test_hooks") {
             // Tests come last in every file.
             let text = read(&file);
-            let program = text
+            let (program, tests) = text
                 .split_once("#[cfg(test)]\nmod tests")
-                .map_or(text.as_str(), |(program, _)| program);
+                .unwrap_or((&text, "\n}\n"));
+            let end = tests.find("\n}\n").unwrap_or(0);
+            assert_eq!(
+                tests.get(end..),
+                Some("\n}\n"),
+                "{file}: code after the tests"
+            );
             let times = program.matches(word).count();
             found.extend(vec![file; times]);
         }
@@ -225,7 +303,23 @@ fn folder_names_are_never_saved() {
             "crates/tabnest/src/session.rs"
         ]
     );
-    assert_eq!(uses("OpenOptions").len(), 0);
+    for word in [
+        "OpenOptions",
+        "File::options",
+        "create_new",
+        "CreateFile",
+        "fs::copy",
+    ] {
+        assert_eq!(uses(word).len(), 0, "{word}");
+    }
+}
+
+/// With administrator rights it would write files where any program can plant a link.
+#[test]
+fn it_refuses_to_run_as_administrator() {
+    let main = read("crates/tabnest/src/main.rs");
+    let refuses = main.find("[] if tabnest_win::version::runs_as_administrator()");
+    assert!(refuses.unwrap() < main.find("None => start()").unwrap());
 }
 
 #[test]

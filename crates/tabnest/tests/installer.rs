@@ -68,15 +68,34 @@ const CONTENTS: [(&str, &[&str]); 6] = [
     ),
 ];
 
-/// These must be there, among other settings.
-const SETUP: [&str; 6] = [
+/// The settings are exactly these, in this order.
+const SETUP: [&str; 26] = [
+    "AppId={{6E1B7C52-3D0A-4B8E-9C47-52B1D7A0F3E9}",
+    "AppName=TabNest",
+    "AppVersion={#Version}",
+    "AppVerName=TabNest {#Version}",
+    "AppPublisher=SocheatSorng",
+    "AppPublisherURL=https://github.com/SocheatSorng/TabNest",
+    "VersionInfoVersion={#Version}",
     "PrivilegesRequired=lowest",
     r"DefaultDirName={localappdata}\Programs\TabNest",
     "DisableDirPage=yes",
     "UsePreviousAppDir=no",
-    // Inno Setup could otherwise offer to close Explorer.
+    "DisableProgramGroupPage=yes",
+    r"UninstallDisplayIcon={app}\tabnest.exe",
+    "MinVersion=10.0.19045",
+    "OnlyBelowVersion=10.0.19046",
+    "ArchitecturesAllowed=x64os",
+    "ArchitecturesInstallIn64BitMode=x64os",
     "CloseApplications=no",
     "RestartApplications=no",
+    r"LicenseFile=..\LICENSE",
+    "SetupIconFile=tabnest.ico",
+    "WizardStyle=modern",
+    "SolidCompression=yes",
+    r"OutputDir=..\dist",
+    "OutputBaseFilename=TabNest-{#Version}-setup",
+    "UsePreviousTasks=no",
 ];
 
 /// Every word the code may use, besides text in quotes. So a call to anything else fails.
@@ -103,9 +122,15 @@ fn sections(script: &str) -> Vec<(String, Vec<String>)> {
 
 /// Pascal code without `{ comments }`, and with every text in quotes replaced by `''`.
 fn bare(code: &str) -> String {
+    strip(code, false)
+}
+
+/// Pascal code without `{ comments }`.
+fn strip(code: &str, keep_text: bool) -> String {
     let (mut bare, mut quoted, mut comment) = (String::new(), false, false);
     for letter in code.chars() {
         match letter {
+            _ if keep_text && quoted && letter != '\'' => bare.push(letter),
             '\'' if !comment => {
                 quoted = !quoted;
                 bare.push(letter);
@@ -113,6 +138,7 @@ fn bare(code: &str) -> String {
             '{' if !quoted => comment = true,
             '}' if comment => comment = false,
             _ if quoted || comment => {}
+            _ if keep_text => bare.push(letter),
             _ => bare.push(letter.to_ascii_lowercase()),
         }
     }
@@ -141,23 +167,9 @@ fn check(script: &str) -> Result<(), String> {
     }
 
     let setup = lines("[setup]");
-    for rule in SETUP {
-        let (key, _) = rule.split_once('=').unwrap();
-        let prefix = format!("{}=", key.to_lowercase());
-        let same: Vec<_> = setup
-            .iter()
-            .filter(|l| l.to_lowercase().starts_with(&prefix))
-            .collect();
-        if same != [rule] {
-            return Err(format!("{key}: {same:?}"));
-        }
-    }
-    for line in &setup {
-        let line = line.to_lowercase();
-        let bad = ["privilegesrequiredoverridesallowed", "alwaysrestart"];
-        if bad.iter().any(|key| line.starts_with(key)) || line.starts_with('#') {
-            return Err(line);
-        }
+    if setup != SETUP {
+        let odd = setup.iter().find(|l| !SETUP.contains(&l.as_str()));
+        return Err(format!("[setup] is not as listed: {odd:?}"));
     }
 
     let code = bare(&lines("[code]").join("\n"));
@@ -167,12 +179,13 @@ fn check(script: &str) -> Result<(), String> {
             return Err(format!("the code uses {word}"));
         }
     }
-    for odd in ['#', '$'] {
+    // The last two start other kinds of comments, which `strip` doesn't know.
+    for odd in ["#", "$", "//", "(*"] {
         if code.contains(odd) {
             return Err(format!("the code uses {odd}"));
         }
     }
-    check_code(&lines("[code]").join("\n"))
+    check_code(&strip(&lines("[code]").join("\n"), true))
 }
 
 /// The order of things: every folder window is back before anything is replaced or removed.
@@ -275,6 +288,21 @@ fn a_script_that_breaks_a_rule_is_refused() {
             "CurUninstallStep = usPostUninstall",
         ),
         change(" and (Code = 0)", ""),
+        add("[Setup]", "Uninstallable=no"),
+        add("[Setup]", "ChangesEnvironment=yes"),
+        change(
+            "  if not QuitTabNest(Installed) then",
+            "  { if not QuitTabNest(Installed) then",
+        )
+        .replacen("  { A copy somewhere", "  } { A copy somewhere", 1),
+        change(
+            "  if not QuitTabNest(Installed) then",
+            "  // if not QuitTabNest(Installed) then",
+        ),
+        change(
+            "  if not QuitTabNest(Installed) then",
+            "  (* if not QuitTabNest(Installed) then",
+        ),
     ];
     for (number, script) in bad.iter().enumerate() {
         assert_ne!(script, &good, "{number} changes nothing");

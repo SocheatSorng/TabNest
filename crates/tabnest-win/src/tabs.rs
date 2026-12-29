@@ -181,6 +181,9 @@ pub fn place(window: WindowId) -> Option<Place> {
     })
 }
 
+/// About the height of a title bar, by which a window can be dragged.
+const TITLE: i32 = 30;
+
 /// Whether nothing of a window here can be seen, because it lies below every display. Hidden tabs wait
 /// there while their window is dragged.
 #[must_use]
@@ -188,20 +191,30 @@ pub fn is_away(area: Area) -> bool {
     area.top >= titlebar::screen_bottom()
 }
 
-/// The same area, moved to the nearest display if it is away.
+/// The same area, moved to the nearest display if nobody could reach its title bar there. Its display may
+/// have been unplugged since, or become smaller.
 #[must_use]
 pub fn on_screen(area: Area) -> Area {
-    let room = is_away(area)
+    let title = Area {
+        height: area.height.min(TITLE),
+        ..area
+    };
+    let room = (!titlebar::is_on_a_display(title))
         .then(|| titlebar::room_at(area.left, area.top))
         .flatten();
     room.map_or(area, |room| layout::fit(area, room))
 }
 
-/// Puts a window back where `place` found it, without waiting for Explorer.
+/// Puts a window back where `place` found it, without waiting for Explorer. If that is on no display any
+/// more, it goes to the nearest one.
 pub fn put_back(recorded: &Identity, to: Place) {
     if !still_exists(recorded) {
         return;
     }
+    let to = Place {
+        area: on_screen(to.area),
+        ..to
+    };
     let is_there = place(recorded.window) == Some(to);
     if to.shown == Shown::Normal {
         if !is_there {
@@ -534,6 +547,35 @@ mod tests {
         assert_eq!(on_screen(area(20)), area(20));
         assert_eq!(on_screen(area(bottom - 1)), area(bottom - 1));
         assert!(!is_away(on_screen(area(bottom + 100))));
+    }
+
+    /// For example, a second display that was unplugged while its folder was a tab.
+    #[test]
+    fn a_place_on_no_display_moves_to_one() {
+        let at = |left, top| Area {
+            left,
+            top,
+            width: 300,
+            height: 200,
+        };
+        for lost in [
+            at(20_000, 100),
+            at(-20_000, 100),
+            at(100, -20_000),
+            at(100, 20_000),
+            // Its lower part shows, but nobody can take hold of it.
+            at(100, titlebar::screen_top() - 100),
+        ] {
+            let found = on_screen(lost);
+            assert!(
+                titlebar::is_on_a_display(Area {
+                    height: TITLE,
+                    ..found
+                }),
+                "{lost:?}"
+            );
+            assert_eq!((found.width, found.height), (300, 200));
+        }
     }
 
     #[test]

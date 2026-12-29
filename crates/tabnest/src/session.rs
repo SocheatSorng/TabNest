@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::WindowId;
 use tabnest_core::layout::Place;
-use tabnest_core::recovery::{Identity, Record};
+use tabnest_core::recovery::{Entry, Identity, Record};
 use tabnest_win::tabs;
 use tabnest_win::taskbar::Taskbar;
 
@@ -220,9 +220,37 @@ pub fn guard(folder: &Path) -> io::Result<()> {
     let mut byte = [0];
     // Nothing is ever sent. A read only returns when the other end is gone.
     while matches!(pipe.read(&mut byte), Ok(1)) {}
+    after_a_crash(folder, put_back, first_taskbar, repair)
+}
+
+/// The places come back at once. The buttons wait for a taskbar, because Explorer may be restarting. Until
+/// there is one, the lock is free, so that a new copy of `TabNest` can start and take over.
+fn after_a_crash<T>(
+    folder: &Path,
+    put_back: impl Fn(&Entry),
+    taskbar: impl FnOnce() -> io::Result<T>,
+    repair: impl FnOnce(&mut Record, &T) -> io::Result<()>,
+) -> io::Result<()> {
+    {
+        let _lock = lock(folder, LOCK_LIMIT)?;
+        put_places_back(&mut Record::load(folder), put_back)?;
+    }
+    let taskbar = taskbar()?;
     let _lock = lock(folder, LOCK_LIMIT)?;
-    let taskbar = Taskbar::connect().map_err(io::Error::other)?;
     repair(&mut Record::load(folder), &taskbar)
+}
+
+fn put_places_back(record: &mut Record, put_back: impl Fn(&Entry)) -> io::Result<()> {
+    record.windows().iter().for_each(put_back);
+    record.forget_places()
+}
+
+fn put_back(entry: &Entry) {
+    // Off for a moment during a switch, which may be when TabNest crashed.
+    tabs::animate(&entry.identity, true);
+    if let Some(before) = entry.before {
+        tabs::put_back(&entry.identity, before);
+    }
 }
 
 /// Asks the running copy, if there is one, to quit, and makes sure that every window is back. Returns
@@ -245,6 +273,7 @@ fn finish(folder: &Path, limit: Duration) -> io::Result<()> {
     if record.windows().is_empty() {
         return Ok(());
     }
+    put_places_back(&mut record, put_back)?;
     repair(&mut record, &Taskbar::connect().map_err(io::Error::other)?)?;
     if record.windows().is_empty() {
         Ok(())
@@ -299,11 +328,7 @@ fn repair_some(
         if !tabs::still_exists(window) {
             return false;
         }
-        // Off for a moment during a switch, which may be when TabNest crashed.
-        tabs::animate(window, true);
-        if let Some(before) = entry.before {
-            tabs::put_back(window, before);
-        }
+        put_back(entry);
         taskbar.add(window.window).is_err()
     })
 }
@@ -349,6 +374,50 @@ mod tests {
         assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
         drop(held);
         assert!(finish(&data.0, SHORT).is_ok());
+    }
+
+    /// Explorer may be restarting at that moment, and its folder windows can live in another process.
+    #[test]
+    fn places_come_back_although_there_is_no_taskbar() {
+        use std::cell::Cell;
+        use tabnest_core::layout::{Area, Shown};
+
+        let data = Data::new("no-taskbar");
+        let window = WindowId(1);
+        let identity = Identity {
+            window,
+            process: 2,
+            started: 3,
+        };
+        let area = Area {
+            left: 10,
+            top: 20,
+            width: 300,
+            height: 200,
+        };
+        let old = Place {
+            shown: Shown::Normal,
+            area,
+        };
+        let mut record = Record::load(&data.0);
+        record.add(identity).unwrap();
+        record.remember_place(window, old).unwrap();
+
+        let back = Cell::new(None);
+        let ended = after_a_crash(
+            &data.0,
+            |entry| back.set(entry.before),
+            || {
+                assert_eq!(back.get(), Some(old), "it waited for the taskbar first");
+                assert!(lock(&data.0, SHORT).is_ok(), "a new copy can't start");
+                Err::<(), _>(io::ErrorKind::NotFound.into())
+            },
+            |_, ()| panic!("there is no taskbar"),
+        );
+        assert!(ended.is_err());
+        // The next start gives it its button. The user may have moved it by then.
+        let left = Record::load(&data.0).find(window).unwrap();
+        assert_eq!((left.identity, left.before), (identity, None));
     }
 
     #[test]

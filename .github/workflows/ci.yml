@@ -35,5 +35,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      # Without the first line, the exe would name the folder of whoever builds it. build.ps1 does the same.
       - name: Release build
-        run: cargo build --release --locked
+        run: |
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE\.cargo=cargo"
+          cargo build --release --locked
+      - name: Release check
+        run: cargo test -p tabnest --test safety --locked
+        env:
+          TABNEST_RELEASED_EXE: ${{ github.workspace }}\target\release\tabnest.exe

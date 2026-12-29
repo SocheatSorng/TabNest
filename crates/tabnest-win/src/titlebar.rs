@@ -9,7 +9,8 @@ use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
+    MonitorFromPoint, MonitorFromRect,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
@@ -132,6 +133,26 @@ pub fn room_at(x: i32, y: i32) -> Option<Area> {
         width: room.right - room.left,
         height: room.bottom - room.top,
     })
+}
+
+/// Whether any part of an area is on a display.
+#[must_use]
+pub fn is_on_a_display(area: Area) -> bool {
+    let rect = RECT {
+        left: area.left,
+        top: area.top,
+        right: area.left.saturating_add(area.width),
+        bottom: area.top.saturating_add(area.height),
+    };
+    // SAFETY: `rect` is live.
+    !unsafe { MonitorFromRect(&raw const rect, MONITOR_DEFAULTTONULL) }.is_invalid()
+}
+
+/// Where the highest display starts.
+#[cfg(test)]
+pub(crate) fn screen_top() -> i32 {
+    // SAFETY: only reads a number.
+    unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) }
 }
 
 /// Where the lowest display ends. Nothing below it can be seen.

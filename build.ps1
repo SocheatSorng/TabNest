@@ -12,7 +12,15 @@ Invoke-Step 'format check' { cargo fmt --all --check }
 Invoke-Step 'clippy' { cargo clippy --workspace --all-targets --all-features --locked -- -D warnings }
 Invoke-Step 'tests' { cargo test --workspace --locked }
 Invoke-Step 'dependency audit' { cargo deny check }
+# Without this, the exe would name the folder of whoever builds it.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "--remap-path-prefix=$cargoHome=cargo"
 Invoke-Step 'release build' { cargo build --release --locked }
+Remove-Item Env:\CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
+
+$env:TABNEST_RELEASED_EXE = Join-Path $PSScriptRoot 'target\release\tabnest.exe'
+Invoke-Step 'release check' { cargo test -p tabnest --test safety --locked }
+Remove-Item Env:\TABNEST_RELEASED_EXE
 
 New-Item -ItemType Directory -Force dist | Out-Null
 Copy-Item target\release\tabnest.exe, LICENSE dist\ -Force

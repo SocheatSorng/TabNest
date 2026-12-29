@@ -1340,7 +1340,7 @@ fn a_tab_can_show_an_emoji_until_it_closes() {
     host.click_tab(&shortcut, 0, 3);
     soon("the first tab again", || focused() == ids[0]);
     let open = host.open_emoji_box(&shortcut, 1, 3);
-    answer_emoji_box(open, Some("BRHSB"), ENTER).unwrap();
+    answer_emoji_box(open, Some("Hello"), ENTER).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(emoji_box(host.0.id()), Some(open), "text was taken");
     picture("emoji-box", ids[0]);

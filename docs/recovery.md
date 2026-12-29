@@ -27,6 +27,7 @@ start TabNest once more. It repairs the rest.
 | It says | What to do |
 |---|---|
 | TabNest needs Windows 10 22H2. | It works on no other version, because Explorer is different there |
+| TabNest doesn't run as administrator. | Start it normally, from the Start menu |
 | TabNest is already running, or still starting. | Look for its icon beside the clock, also behind the small arrow there |
 | TabNest has stopped because of a problem. | Start it again. If that keeps happening, please [report it](https://github.com/SocheatSorng/TabNest/issues) |
 
