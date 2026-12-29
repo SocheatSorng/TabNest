@@ -864,6 +864,75 @@ fn new_tabs_keep_the_window_maximized() {
     stays("the one before", fourth.id, 5);
 }
 
+/// Watches the middle of a maximized window during a switch between two windows that look the same.
+/// Returns how much of it looked like neither, in thousandths, for every picture.
+fn odd_pictures(switch: impl FnOnce()) -> Vec<usize> {
+    let look = || screen_colours(0, 30, 1200, 600).unwrap();
+    let before = look();
+    let start = Instant::now();
+    switch();
+    let mut seen = Vec::new();
+    while start.elapsed() < Duration::from_millis(900) {
+        seen.push(look());
+    }
+    let after = look();
+    let odd = |picture: &Vec<u32>| {
+        let pixels = picture.iter().zip(before.iter().zip(&after));
+        let odd = pixels.filter(|(now, (old, new))| now != old && now != new);
+        odd.count() * 1000 / picture.len()
+    };
+    seen.iter().map(odd).collect()
+}
+
+/// The owner saw each tab grow from its small size, the first time it was shown after maximizing.
+#[test]
+fn tabs_do_not_grow_when_first_shown_maximized() {
+    let com = Com::start().unwrap();
+    let windows = [(); 4].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for window in &windows {
+        window.move_to(60, 60).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("grow").unwrap();
+    let host = Host::start(&data, &ids);
+    soon("grouped", || host.has_tabs(4) && host.strip_is_on(ids[0]));
+    host.click_tab(&shortcut, 0, 4);
+    soon("the first tab has the focus", || focused() == ids[0]);
+    tabs::maximize(&windows[0].identity().unwrap());
+    let is_maximized = |w: WindowId| matches!(state(w), Some(State::Maximized(_)));
+    soon("maximized", || {
+        is_maximized(ids[0]) && host.strip_is_on(ids[0])
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+
+    let switch = |tab: usize| {
+        let odd = odd_pictures(|| host.click_tab(&shortcut, tab, 4));
+        soon("switched", || {
+            focused() == ids[tab] && is_maximized(ids[tab]) && host.strip_is_on(ids[tab])
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        odd.into_iter().max().unwrap_or(0)
+    };
+    let first = [1, 2, 3, 0].map(switch);
+
+    // The same after the window was away.
+    let active = windows[0].identity().unwrap();
+    tabs::minimize(&active);
+    soon("all minimized", || {
+        ids.iter().all(|w| state(*w) == Some(State::Minimized))
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    tabs::maximize(&active);
+    soon("back", || is_maximized(ids[0]) && host.strip_is_on(ids[0]));
+    std::thread::sleep(Duration::from_millis(1000));
+    let again = [1, 2, 3, 0].map(switch);
+    println!("odd parts in thousandths: {first:?}, after minimizing {again:?}");
+    // It was 485 or more. A few buttons may light up.
+    assert!(first.iter().chain(&again).all(|odd| *odd < 50));
+}
+
 #[test]
 fn shortcuts_switch_tabs_and_belong_to_them_only() {
     let com = Com::start().unwrap();

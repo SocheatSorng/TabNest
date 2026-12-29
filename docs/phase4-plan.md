@@ -100,6 +100,11 @@ Until now that only happened once, at the end.
   bar button holds on to the mouse, and checks that the pointer is on the ×. The other tabs are asked to close
   only once that window is really closing. One that asks something first becomes a normal tab again after a
   second. The × of a tab, Ctrl+W, Alt+F4 and the taskbar still close one tab.
+- The owner saw each tab open as a small window that grows, once, after maximizing. Only the active tab is
+  maximized, because Windows would give every other one the focus. The first switch then showed Windows' animation,
+  and a grey window while Explorer drew it. TabNest now turns the animation off for that moment, and covers the
+  new tab with Windows' live thumbnail of the old one for about 0.1 seconds. The cover is TabNest's own window, so
+  it can't stay behind after a crash.
 - Still open in task 8: the owner's install, day of use and uninstall.
 
 ## Design decisions

@@ -6,6 +6,7 @@ use tabnest_core::explorer::WindowId;
 use tabnest_core::layout::{Area, Place, Shown};
 use tabnest_core::recovery::Identity;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -17,6 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPlacement, SetWindowPos, ShowWindowAsync, WINDOWPLACEMENT, WM_CLOSE, WM_NULL,
     WPF_ASYNCWINDOWPLACEMENT,
 };
+use windows::core::BOOL;
 
 /// What tells this Explorer window from any other. `None` if it isn't an Explorer window.
 #[must_use]
@@ -180,6 +182,8 @@ pub fn place(window: WindowId) -> Option<Place> {
 
 /// Puts a window back where `place` found it, without waiting for Explorer.
 pub fn put_back(recorded: &Identity, to: Place) {
+    // In case TabNest crashed in the middle of a switch.
+    animate(recorded, true);
     if !still_exists(recorded) || place(recorded.window) == Some(to) {
         return;
     }
@@ -188,7 +192,25 @@ pub fn put_back(recorded: &Identity, to: Place) {
         move_to(recorded, to.area);
         return;
     }
-    set_placement(recorded, to);
+    set_placement(recorded, to.area, how_to(to.shown));
+}
+
+/// Whether Windows shows how this window grows and shrinks. Off only while a tab takes over from another,
+/// because then it looks like a small window that opens.
+pub fn animate(recorded: &Identity, on: bool) {
+    if !still_exists(recorded) {
+        return;
+    }
+    let off = BOOL::from(!on);
+    // SAFETY: `off` is live and its size is passed with it. A failure only leaves the animation on.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            handle(recorded.window),
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&raw const off).cast(),
+            4,
+        )
+    };
 }
 
 /// Moves and resizes a window at its normal size, without waiting for Explorer.
@@ -216,19 +238,22 @@ pub fn move_to(recorded: &Identity, to: Area) {
     }
 }
 
-/// Shows a window maximized or minimized, with the place it returns to.
-fn set_placement(recorded: &Identity, to: Place) {
+fn how_to(shown: Shown) -> SHOW_WINDOW_CMD {
+    match shown {
+        Shown::Maximized => SW_SHOWMAXIMIZED,
+        Shown::Minimized => SW_SHOWMINNOACTIVE,
+        Shown::Normal => SW_SHOWNOACTIVATE,
+    }
+}
+
+/// Changes how a window is shown, together with the place it has at its normal size.
+fn set_placement(recorded: &Identity, to: Area, shown: SHOW_WINDOW_CMD) {
     let Area {
         left,
         top,
         width,
         height,
-    } = to.area;
-    let shown = if to.shown == Shown::Maximized {
-        SW_SHOWMAXIMIZED
-    } else {
-        SW_SHOWMINNOACTIVE
-    };
+    } = to;
     let old = WINDOWPLACEMENT {
         length: u32::try_from(size_of::<WINDOWPLACEMENT>()).unwrap_or_default(),
         flags: WPF_ASYNCWINDOWPLACEMENT,
@@ -269,7 +294,7 @@ pub fn maximize_like(new: &Identity, old: &Identity) {
                 // Already maximized on another display, it wouldn't move.
                 restore(new);
             }
-            set_placement(new, to);
+            set_placement(new, to.area, SW_SHOWMAXIMIZED);
         }
         _ => maximize(new),
     }

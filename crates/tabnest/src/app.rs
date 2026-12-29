@@ -16,6 +16,7 @@ use tabnest_core::history::History;
 use tabnest_core::layout::{self, Area, Place, Shown};
 use tabnest_core::recovery::Identity;
 use tabnest_core::settings::Settings;
+use tabnest_win::cover::Cover;
 use tabnest_win::emoji_box::{Answer, EmojiBox};
 use tabnest_win::events::Watcher;
 use tabnest_win::explorer::{ask_if_folder, is_explorer};
@@ -31,6 +32,8 @@ const IDLE: Duration = Duration::from_millis(500);
 
 /// How long a tab may take to reach the size of the one it replaces.
 const CATCH_UP: Duration = Duration::from_millis(250);
+/// How long Explorer needs to draw a window that was just maximized. It is grey until then.
+const DRAWING: Duration = Duration::from_millis(100);
 /// After minimizing, Windows gives the focus to the next window, which can be one of our tabs.
 const MINIMIZING: Duration = Duration::from_millis(500);
 
@@ -1075,13 +1078,38 @@ impl Bar {
         if model == new {
             return;
         }
-        let Some(wanted) = self.request_state(care, new, model, place) else {
-            return;
-        };
-        let start = Instant::now();
-        while titlebar::state(new) != Some(wanted) && start.elapsed() < CATCH_UP {
-            std::thread::sleep(Duration::from_millis(2));
+        // Not seen: Windows would show it growing from its small size, and then grey.
+        let cover = self.cover(new, model);
+        let tab = care.session.find(new).filter(|_| cover.is_some());
+        if let Some(tab) = &tab {
+            tabs::animate(tab, false);
         }
+        if let Some(wanted) = self.request_state(care, new, model, place) {
+            let start = Instant::now();
+            while titlebar::state(new) != Some(wanted) && start.elapsed() < CATCH_UP {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        if let Some(tab) = &tab {
+            tabs::wait_until_done(tab, CATCH_UP);
+            std::thread::sleep(DRAWING);
+            tabs::animate(tab, true);
+        }
+    }
+
+    /// Keeps showing the maximized tab `old` while `new` is being maximized. `None` if that isn't needed.
+    fn cover(&self, new: WindowId, old: WindowId) -> Option<Cover> {
+        let Some(State::Maximized(all)) = titlebar::state(old) else {
+            return None;
+        };
+        if titlebar::state(new) == titlebar::state(old) || !titlebar::is_shown(old) {
+            return None;
+        }
+        let room = titlebar::room_at(all.left + all.width / 2, all.top + all.height / 2)?;
+        let skip = self
+            .area()
+            .map_or(0, |strip| strip.top + strip.height - room.top);
+        Cover::over(old, room, skip).ok().flatten()
     }
 
     /// Asks for the change without waiting. Returns the state to expect, if anything has to change.
