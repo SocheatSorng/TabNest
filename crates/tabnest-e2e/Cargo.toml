@@ -23,6 +23,10 @@ name = "test-host"
 required-features = ["desktop"]
 
 [[test]]
+name = "restart"
+required-features = ["desktop"]
+
+[[test]]
 name = "strip"
 required-features = ["desktop"]
 

@@ -58,6 +58,8 @@ Results so far (2026-12-29, real Explorer windows):
 
   In one more opening the strip stayed behind the new window. That is an open bug (TABN-14), and so is
   the strip once ending by itself (TABN-13). The gate has to watch for both.
+- Task 7: a new taskbar after an Explorer restart gives every window a button again, so TabNest now
+  listens for it and removes the extra ones. Tested with a simulated new taskbar only.
 - Bringing a tab forward only works while TabNest has the user's last click or key. Otherwise Windows
   refuses, or brings another program forward. So TabNest gives the new tab the focus first.
 - The test windows ran in separate Explorer processes, because the tests started them. Windows opened
@@ -71,10 +73,10 @@ Gate results (2026-12-29, release build, 100 tries each):
 | An opened folder is a tab within 250 ms in 95 of 100 | Passed: 100 of 100, longest 232 ms |
 | Ending TabNest abruptly brings back every window | Passed: 100 of 100, longest 91 ms. Places and taskbar buttons checked |
 | The strip follows the window | Passed for moving, maximizing, minimizing and restoring. Snapping and resizing by hand: on the steps given to the owner, who said it works well, but not confirmed one by one |
-| Restarting Explorer | Not run yet. Needs the owner's OK |
+| Restarting Explorer | Not known yet. The first try ended early: Windows didn't bring Explorer back after a forced end. The owner restarts it from Task Manager instead |
 
 TABN-13 and TABN-14 didn't happen in these 100 openings. Their causes are still unknown. The test
-windows ran in separate Explorer processes, while everyday windows usually share one.
+windows ran in separate Explorer processes. The owner's own window did too when we looked.
 
 Checkpoints with the owner: after task 3 (recovery works), after task 5 (a first look at the strip),
 and after task 7 (continue, change or stop).

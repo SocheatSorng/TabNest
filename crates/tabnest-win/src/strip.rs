@@ -4,6 +4,7 @@
 use crate::explorer::handle;
 use std::cell::RefCell;
 use std::marker::PhantomData;
+use std::sync::OnceLock;
 use tabnest_core::explorer::WindowId;
 use tabnest_core::layout::{Area, scaled, tab_at, tabs};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -17,9 +18,10 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow,
     GetWindow, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IsWindowVisible,
-    LoadCursorW, MA_NOACTIVATE, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WM_LBUTTONDOWN, WM_MOUSEACTIVATE,
-    WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    LoadCursorW, MA_NOACTIVATE, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WM_LBUTTONDOWN,
+    WM_MOUSEACTIVATE, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -50,6 +52,7 @@ struct Shared {
     view: View,
     width: i32,
     clicks: Vec<Click>,
+    new_taskbar: bool,
 }
 
 thread_local! {
@@ -160,6 +163,12 @@ impl Strip {
         let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
     }
 
+    /// Whether Explorer has restarted and made a new taskbar since the last call.
+    #[must_use]
+    pub fn taskbar_is_new(&self) -> bool {
+        SHARED.with_borrow_mut(|shared| std::mem::take(&mut shared.new_taskbar))
+    }
+
     /// The clicks since the last call.
     #[must_use]
     pub fn clicks(&self) -> Vec<Click> {
@@ -187,6 +196,13 @@ pub(crate) fn is_topmost(window: HWND) -> bool {
     style & isize::try_from(WS_EX_TOPMOST.0).unwrap_or(0) != 0
 }
 
+/// Windows sends this message to every program when Explorer has made a new taskbar.
+pub(crate) fn taskbar_message() -> u32 {
+    static MESSAGE: OnceLock<u32> = OnceLock::new();
+    // SAFETY: takes fixed text. Every program gets the same number for it.
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
+
 impl Drop for Strip {
     fn drop(&mut self) {
         // SAFETY: our own window, destroyed once on the thread that made it.
@@ -208,6 +224,9 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
             });
         }
         WM_RBUTTONUP => SHARED.with_borrow_mut(|shared| shared.clicks.push(Click::Stop)),
+        other if other != 0 && other == taskbar_message() => {
+            SHARED.with_borrow_mut(|shared| shared.new_taskbar = true);
+        }
         // SAFETY: passes on exactly what Windows gave us.
         _ => return unsafe { DefWindowProcW(window, message, w, l) },
     }

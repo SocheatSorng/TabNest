@@ -21,9 +21,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::IWebBrowser2;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, FindWindowExW, GA_ROOT, GW_HWNDNEXT, GetAncestor,
-    GetForegroundWindow, GetTopWindow, GetWindow, GetWindowThreadProcessId, IsWindowVisible, MSG,
-    PM_REMOVE, PeekMessageW, PostMessageW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetWindowPos, WM_CLOSE, WM_HOTKEY, WM_LBUTTONDOWN, WM_RBUTTONUP, WindowFromPoint,
+    GetForegroundWindow, GetShellWindow, GetTopWindow, GetWindow, GetWindowThreadProcessId,
+    IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_HOTKEY, WM_LBUTTONDOWN, WM_RBUTTONUP,
+    WindowFromPoint,
 };
 use windows::core::{BSTR, Interface, Result, w};
 
@@ -159,6 +160,44 @@ pub fn order(strip: WindowId, folders: &[WindowId], until: WindowId) -> Vec<Stri
         next = unsafe { GetWindow(window, GW_HWNDNEXT) }.ok();
     }
     found
+}
+
+/// The process that owns the desktop and the taskbar. `None` while Explorer restarts.
+#[must_use]
+pub fn shell_process() -> Option<u32> {
+    // SAFETY: takes nothing.
+    let shell = unsafe { GetShellWindow() };
+    let mut process = 0;
+    // SAFETY: `process` is a live out-pointer. A missing window leaves it 0.
+    unsafe { GetWindowThreadProcessId(shell, Some(&raw mut process)) };
+    (process != 0).then_some(process)
+}
+
+/// Whether Explorer shows a window for a running copy, move or delete, also a minimized one. It
+/// keeps a hidden one after the last has finished, which doesn't count.
+#[must_use]
+pub fn files_are_being_moved() -> bool {
+    let mut last = None;
+    // SAFETY: a plain window number and fixed text. The search ends with an error.
+    while let Ok(window) = unsafe { FindWindowExW(None, last, w!("OperationStatusWindow"), None) } {
+        // SAFETY: takes a plain window number.
+        if unsafe { IsWindowVisible(window) }.as_bool() {
+            return true;
+        }
+        last = Some(window);
+    }
+    false
+}
+
+/// Tells one strip that there is a new taskbar, as Windows does after Explorer restarts.
+///
+/// # Errors
+/// If the strip is gone.
+pub fn announce_taskbar(process: u32) -> Result<()> {
+    let (strip, _) = strip_of(process).ok_or(E_INVALIDARG)?;
+    let message = crate::strip::taskbar_message();
+    // SAFETY: the message carries nothing.
+    unsafe { PostMessageW(Some(handle(strip)), message, WPARAM(0), LPARAM(0)) }
 }
 
 /// Clicks a strip without moving the mouse pointer. Call right after `Shortcut::press`, whose

@@ -66,6 +66,7 @@ pub fn run(folder: &Path, windows: &[WindowId]) -> io::Result<Ended> {
     let (answers, answered) = mpsc::channel();
     app.settle();
     let mut updated = Instant::now();
+    let mut new_taskbar = false;
     loop {
         // Everything heard is handled first and drawn once, so a fast drag can't pile up work.
         let mut stale = false;
@@ -102,6 +103,12 @@ pub fn run(folder: &Path, windows: &[WindowId]) -> io::Result<Ended> {
                 Click::Stop => return Ok(Ended::Stopped),
             }
             stale = true;
+        }
+        new_taskbar |= app.strip.taskbar_is_new();
+        if new_taskbar && app.session.reconnect_taskbar().is_ok() {
+            // A new taskbar gives every window a button again.
+            new_taskbar = false;
+            app.settle();
         }
         app.session.keep_guard_running()?;
         // Windows doesn't report when only the order of windows changes, so also look now and then.

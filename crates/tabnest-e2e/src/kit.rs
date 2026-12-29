@@ -46,6 +46,33 @@ impl<'a> TestWindow<'a> {
     /// # Errors
     /// If the folder can't be made or the window doesn't appear in time.
     pub fn open(com: &'a Com) -> Result<Self, String> {
+        Self::open_with(com, |folder| {
+            Command::new("explorer.exe").arg(folder).spawn().map(drop)
+        })
+    }
+
+    /// Opens the window inside the process that owns the desktop, by asking the desktop to do it.
+    ///
+    /// # Errors
+    /// If the folder can't be made or the window doesn't appear in time.
+    pub fn open_in_shell(com: &'a Com) -> Result<Self, String> {
+        const ASK: &str = "$n = 0; $h = 0; \
+            $all = (New-Object -ComObject Shell.Application).Windows(); \
+            $desktop = $all.FindWindowSW([ref]$n, [ref]$n, 8, [ref]$h, 1); \
+            $desktop.Document.Application.ShellExecute($env:TABNEST_FOLDER, '', '', 'open', 1)";
+        Self::open_with(com, |folder| {
+            Command::new("powershell.exe")
+                .args(["-NoProfile", "-Command", ASK])
+                .env("TABNEST_FOLDER", folder)
+                .status()
+                .map(drop)
+        })
+    }
+
+    fn open_with(
+        com: &'a Com,
+        launch: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> Result<Self, String> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("tabnest-test-{}-{number}", std::process::id());
@@ -54,10 +81,7 @@ impl<'a> TestWindow<'a> {
         std::fs::create_dir(root.join("inner")).map_err(|e| e.to_string())?;
 
         let before = windows(com);
-        Command::new("explorer.exe")
-            .arg(&root)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        launch(&root).map_err(|e| e.to_string())?;
         let path = root.to_string_lossy().into_owned();
         let found = wait_for(|| {
             windows(com).into_iter().find(|window| {

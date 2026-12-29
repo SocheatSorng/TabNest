@@ -115,6 +115,15 @@ impl Session {
         done.map_err(io::Error::other)
     }
 
+    /// Finds the new taskbar after Explorer has restarted.
+    ///
+    /// # Errors
+    /// If there is no taskbar yet.
+    pub fn reconnect_taskbar(&mut self) -> io::Result<()> {
+        self.taskbar = Taskbar::connect().map_err(io::Error::other)?;
+        Ok(())
+    }
+
     /// Starts a new guard if the old one was ended. Call this now and then.
     ///
     /// # Errors
