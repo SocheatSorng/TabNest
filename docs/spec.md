@@ -117,7 +117,7 @@ pub fn close(&mut self, tab: TabId) -> Option<TabId> {
 | Phase | Delivers | Done when |
 |---|---|---|
 | 0. Foundation (built 2026-12-29) | Repo, license, lint, tests, security checks, CI files, build script | Lint, tests and build pass on an empty program |
-| 1. Proof (built 2026-12-29, one gate check open) | Rough strip on real Explorer windows, guard process, measurements | The phase 1 gate below passes |
+| 1. Proof (built 2026-12-29) | Rough strip on real Explorer windows, guard process, measurements | The phase 1 gate below passes |
 | 2. Tabs (built 2026-12-29) | **+**, close, switch, shortcuts, opened folders become tabs | A day of use with one Explorer window |
 | 3. Polish (built 2026-12-29, day of use still to come) | Final look, drag to reorder and drag out, light/dark, scaling, two monitors | UI pass clean on both of the owner's displays |
 | 4. Daily use | Tray icon, pause, settings, start with Windows, installer | Install, use and uninstall leave nothing behind |
