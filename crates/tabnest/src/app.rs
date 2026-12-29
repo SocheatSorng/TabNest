@@ -2,25 +2,27 @@
 //! with a strip of its own.
 
 use crate::session::Session;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::ops::ControlFlow;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 use tabnest_core::cross::Cross;
 use tabnest_core::emoji::Emoji;
-use tabnest_core::explorer::{Change, Signal, Tracker, WindowId};
+use tabnest_core::explorer::{Change, Location, Signal, Tracker, WindowId};
 use tabnest_core::group::{Closed, Group};
 use tabnest_core::history::History;
 use tabnest_core::layout::{self, Area, Place, Shown};
 use tabnest_core::recovery::Identity;
+use tabnest_core::reopen::Reopen;
 use tabnest_core::settings::Settings;
 use tabnest_win::cover::Cover;
 use tabnest_win::emoji_box::{Answer, EmojiBox};
 use tabnest_win::events::Watcher;
-use tabnest_win::explorer::{ask_if_folder, is_explorer};
+use tabnest_win::explorer::{Places, ask_for_folder, is_explorer};
 use tabnest_win::ghost::Ghost;
+use tabnest_win::launch;
 use tabnest_win::startup::{Startup, Status};
 use tabnest_win::strip::{Ask, Label, Strip, View};
 use tabnest_win::tabs;
@@ -90,7 +92,10 @@ pub fn run(setup: &Setup, history: &mut History) -> io::Result<()> {
             history,
             calm: false,
             emoji: HashMap::new(),
+            reopen: Reopen::default(),
         },
+        places: Places::watch(),
+        returning: Returning::default(),
         asking: None,
         cross: Cross::default(),
         bars: vec![Bar::new(Group::default())?],
@@ -118,6 +123,7 @@ pub fn run(setup: &Setup, history: &mut History) -> io::Result<()> {
             // First, so another program gets its keys back as soon as it has the focus.
             app.claim_shortcuts();
         }
+        app.learn_places();
         for (window, signal) in heard {
             app.note(window, signal);
             // Any program getting the focus can change what a strip should lie in front of.
@@ -126,16 +132,13 @@ pub fn run(setup: &Setup, history: &mut History) -> io::Result<()> {
                 stale = true;
                 if change == Change::Opened && !app.paused {
                     app.receive(window);
-                    ask_if_folder(window, OPENING, answers.clone());
+                    ask_for_folder(window, OPENING, answers.clone());
                 }
                 app.handle(window, change)?;
             }
         }
-        for (window, is_folder) in answered.try_iter() {
-            let before = app.opening.remove(&window);
-            if let (false, Some(before)) = (is_folder, before) {
-                app.send_back(window, before)?;
-            }
+        for (window, folder) in answered.try_iter() {
+            app.identify(window, folder)?;
             stale = true;
         }
         for (strip, ask) in app.asks() {
@@ -166,6 +169,7 @@ pub fn run(setup: &Setup, history: &mut History) -> io::Result<()> {
             }
         }
         app.watch_moved();
+        app.bring_back();
         new_taskbar |= app.hears_new_taskbar();
         if new_taskbar && app.care.session.reconnect_taskbar().is_ok() {
             // A new taskbar gives every window a button again.
@@ -197,6 +201,8 @@ struct Care<'a> {
     calm: bool,
     /// The tabs that show an emoji instead of their name. Kept in memory only, until the tab closes.
     emoji: HashMap<WindowId, Emoji>,
+    /// Where the tabs are and were. Kept in memory only.
+    reopen: Reopen,
 }
 
 impl Care<'_> {
@@ -227,8 +233,20 @@ impl Care<'_> {
     }
 }
 
+/// Closed tabs on their way back.
+#[derive(Default)]
+struct Returning {
+    /// One at a time, so that they keep their order.
+    places: VecDeque<Location>,
+    /// Hears that the last one can't be opened.
+    failed: Option<Receiver<()>>,
+}
+
 struct App<'a> {
     care: Care<'a>,
+    /// Finds out where the tabs are.
+    places: Places,
+    returning: Returning,
     /// The one used last comes first. Never empty: without tabs, one hidden strip stays to hear about a
     /// new taskbar and to get the next folder.
     bars: Vec<Bar>,
@@ -254,9 +272,57 @@ struct App<'a> {
 impl App<'_> {
     fn note(&mut self, window: WindowId, signal: Signal) {
         match signal {
-            Signal::OnCross => self.cross.press(window, Instant::now()),
+            Signal::OnCross => {
+                self.cross.press(window, Instant::now());
+                // The last chance to ask where its tabs are.
+                self.places.refresh();
+            }
             Signal::Focused => self.care.history.note("focused", window.0),
             _ => {}
+        }
+    }
+
+    /// Remembers where the tabs are, because a closed window can't be asked any more.
+    fn learn_places(&mut self) {
+        for (window, place) in self.places.found() {
+            if self.bars.iter().any(|bar| bar.group.contains(window)) {
+                self.care.reopen.learn(window, place);
+            }
+        }
+    }
+
+    /// Explorer has said which folder a new window shows, or that it shows none.
+    fn identify(&mut self, window: WindowId, folder: Option<Location>) -> io::Result<()> {
+        let before = self.opening.remove(&window);
+        match (folder, before) {
+            (Some(place), _) if self.home(window).is_some() => {
+                self.care.reopen.learn(window, place);
+            }
+            (None, Some(before)) => self.send_back(window, before)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Opens the next closed tab again, once the one before has arrived or can't be opened.
+    fn bring_back(&mut self) {
+        let failed = self.returning.failed.as_ref();
+        if failed.is_some_and(|failed| failed.try_recv().is_ok()) {
+            self.care.history.note("reopening failed", 0);
+            self.returning.failed = None;
+            self.wanted = None;
+        }
+        if self.returning.places.is_empty()
+            || self.wanted.is_some_and(|when| when.elapsed() < OPENING)
+        {
+            return;
+        }
+        if let Some(place) = self.returning.places.pop_front() {
+            let (failed, heard) = mpsc::channel();
+            launch::reopen(place, failed);
+            self.returning.failed = Some(heard);
+            self.wanted = Some(Instant::now());
+            self.care.history.note("reopening", 0);
         }
     }
 
@@ -269,7 +335,7 @@ impl App<'_> {
     fn patience(&self, changing: bool) -> Duration {
         if !self.opening.is_empty() || self.moved.is_some() {
             SOON
-        } else if changing {
+        } else if changing || !self.returning.places.is_empty() {
             WHILE_CHANGING
         } else {
             IDLE
@@ -286,6 +352,7 @@ impl App<'_> {
         }
         self.settle_all();
         tracker.learn(windows);
+        self.places.refresh();
     }
 
     /// Makes every tab a normal window again, as it was before.
@@ -295,6 +362,7 @@ impl App<'_> {
         self.opening.clear();
         self.moved = None;
         self.wanted = None;
+        self.returning = Returning::default();
         self.bars.truncate(1);
         for bar in &mut self.bars {
             bar.group = Group::default();
@@ -428,6 +496,7 @@ impl App<'_> {
                 self.opening.remove(&window);
                 self.care.emoji.remove(&window);
                 self.asking.take_if(|(tab, _)| *tab == window);
+                let now = Instant::now();
                 if self.drag.as_ref().is_some_and(|(tab, _)| *tab == window) {
                     self.end_drag();
                 }
@@ -435,9 +504,10 @@ impl App<'_> {
                     return self.care.session.forget(window);
                 };
                 if let Some(bar) = self.bars.get_mut(index) {
-                    if self.cross.closed(window, Instant::now()) {
+                    if self.cross.closed(window, now) {
                         bar.close_others(&mut self.care, window);
                     }
+                    self.care.reopen.closed(window, now);
                     let closed = bar.group.close(window);
                     if bar.closing.is_some() {
                         self.care.session.forget(window)?;
@@ -487,6 +557,7 @@ impl App<'_> {
                 }
                 self.use_bar(|bar| bar.group.contains(window));
             }
+            Change::Renamed if self.home(window).is_some() => self.places.refresh(),
             Change::Opened | Change::Moved | Change::Renamed => {}
         }
         Ok(())
@@ -510,6 +581,8 @@ impl App<'_> {
                 }
             }
             Ask::Close(window) if bar.group.contains(window) => {
+                // The last chance to ask where it is.
+                self.places.refresh();
                 // The neighbour comes first, so nothing else shows in between.
                 if bar.group.active() == Some(window)
                     && let Some(next) = bar.group.successor()
@@ -531,6 +604,10 @@ impl App<'_> {
                 self.wanted = opened.then(Instant::now);
                 let event = if opened { "new tab" } else { "new tab failed" };
                 care.history.note(event, 0);
+            }
+            Ask::Reopen => {
+                let places = care.reopen.take_last();
+                self.returning.places.extend(places);
             }
             Ask::MoveOut(window) => self.move_out(window),
             Ask::ChooseEmoji(window) => self.ask_for_emoji(window),
@@ -994,6 +1071,8 @@ impl Bar {
     /// Asks every tab but `clicked` to close, because the user clicked the window's own ×. A tab that
     /// doesn't close, because it asks something first, is shown again after `CLOSING`.
     fn close_others(&mut self, care: &mut Care, clicked: WindowId) {
+        care.reopen
+            .close_together(self.group.tabs(), Instant::now());
         for other in self.group.tabs().iter().filter(|w| **w != clicked) {
             if self.changed.is_some() {
                 // It may still wait below the screen, and must not stay there.

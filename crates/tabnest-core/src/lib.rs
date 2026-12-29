@@ -9,5 +9,6 @@ pub mod history;
 pub mod icon;
 pub mod layout;
 pub mod recovery;
+pub mod reopen;
 pub mod settings;
 pub mod support;

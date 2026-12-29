@@ -16,7 +16,7 @@ use tabnest_core::layout::{self, Area, Place};
 use tabnest_e2e::kit::{DataFolder, TestWindow, choose, choose_at_icon, repeats, wait_for};
 use tabnest_win::com::Com;
 use tabnest_win::events::Watcher;
-use tabnest_win::explorer::{ask_if_folder, is_explorer};
+use tabnest_win::explorer::{ask_for_folder, is_explorer};
 use tabnest_win::launch;
 use tabnest_win::tabs;
 use tabnest_win::test_hooks::{
@@ -535,9 +535,12 @@ fn control_panel_is_left_alone() {
     })
     .unwrap();
     let (sender, answer) = std::sync::mpsc::channel();
-    ask_if_folder(panel, Duration::from_secs(4), sender);
-    let is_folder = answer.recv().unwrap().1;
-    assert!(!is_folder, "a folder opened meanwhile, so it is left open");
+    ask_for_folder(panel, Duration::from_secs(4), sender);
+    let folder = answer.recv().unwrap().1;
+    assert!(
+        folder.is_none(),
+        "a folder opened meanwhile, so it is left open"
+    );
     std::thread::sleep(Duration::from_millis(800));
     let place = state(panel);
     tabnest_win::test_hooks::close(panel).unwrap();
@@ -814,6 +817,99 @@ fn the_active_tab_among_many_can_be_closed_with_its_cross() {
     assert_eq!(left, 4, "another tab closed");
 }
 
+/// The window that shows exactly this folder.
+fn showing(com: &Com, folder: &str) -> Option<WindowId> {
+    let open = tabnest_win::explorer::open_windows(com).ok()?;
+    let mut shows = open
+        .into_iter()
+        .filter(|w| w.location.parsing_name.eq_ignore_ascii_case(folder));
+    shows.next().map(|w| w.id)
+}
+
+/// Opens at most four windows at once, and brings its own back with Ctrl+Shift+T.
+#[test]
+fn closed_tabs_come_back() {
+    let com = Com::start().unwrap();
+    let mut windows = [(); 3].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for window in &windows {
+        window.move_to(60, 60).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("reopen").unwrap();
+    let host = Host::start(&data, &ids);
+    soon("grouped", || host.has_tabs(3) && host.strip_is_on(ids[0]));
+
+    // It comes back where it was last, not where it was opened.
+    host.click_tab(&shortcut, 1, 3);
+    soon("the second is active", || focused() == ids[1]);
+    windows[1].show_inner_folder().unwrap();
+    let inner = format!(r"{}\inner", windows[1].folder());
+    soon("in the inner folder", || {
+        showing(&com, &inner) == Some(ids[1])
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    soon("claimed", || is_claimed(false, W));
+    assert!(press_claimed(false, W));
+    soon("closed", || !is_explorer(ids[1]) && host.has_tabs(2));
+    soon("claimed", || is_claimed(true, T));
+    let start = Instant::now();
+    assert!(press_claimed(true, T));
+    let back = wait_for(|| showing(&com, &inner)).expect("it never came back");
+    windows[1].id = back;
+    soon("a tab with the focus", || {
+        focused() == back && host.has_tabs(3) && host.strip_is_on(back)
+    });
+    println!("one came back in {:?}", start.elapsed());
+
+    // All tabs of a window come back at once, in their order.
+    let folder_of = |id: WindowId| {
+        let open = tabnest_win::explorer::open_windows(&com).unwrap();
+        let shown = open.into_iter().find(|w| w.id == id);
+        shown.map(|w| w.location.parsing_name)
+    };
+    let folders: Vec<_> = host.order().into_iter().filter_map(folder_of).collect();
+    assert_eq!(folders.len(), 3);
+    std::thread::sleep(Duration::from_millis(500));
+    let strip = host.on(back).strip_id().unwrap().0;
+    click_title_button(strip, back, TitleButton::Close).unwrap();
+    soon("all closed", || {
+        folders.iter().all(|f| showing(&com, f).is_none())
+    });
+    let fourth = TestWindow::open(&com).unwrap();
+    soon("a new strip", || {
+        focused() == fourth.id && host.on(fourth.id).has_tabs(1) && is_claimed(true, T)
+    });
+    let start = Instant::now();
+    assert!(press_claimed(true, T));
+    let all = wait_for(|| {
+        let now: Vec<_> = host
+            .on(focused())
+            .order()
+            .into_iter()
+            .filter_map(folder_of)
+            .collect();
+        (now.len() == 4).then_some(now)
+    });
+    println!("three came back in {:?}", start.elapsed());
+    for window in &mut windows {
+        let known = [window.folder(), format!(r"{}\inner", window.folder())];
+        let found = known.iter().find_map(|folder| showing(&com, folder));
+        window.id = found.expect("one is missing");
+    }
+    assert!(all.unwrap()[1..] == folders[..], "another order");
+    soon("the last one is active", || {
+        host.on(focused()).order().last() == Some(&focused()) && host.strip_is_on(focused())
+    });
+
+    // Nothing is left to bring back.
+    soon("claimed", || is_claimed(true, T));
+    assert!(press_claimed(true, T));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(host.has_tabs(4), "something else opened");
+}
+
 /// The owner's window shrank at the second **+**, because Windows showed the same window again.
 #[test]
 fn the_same_folder_opens_in_a_new_tab_every_time() {
@@ -835,7 +931,9 @@ fn the_same_folder_opens_in_a_new_tab_every_time() {
     let host = Host::start(&data, &[first.id]);
     soon("a strip", || host.strip_is_on(first.id));
     tabs::maximize(&first.identity().unwrap());
-    let is_maximized = |w: WindowId| matches!(state(w), Some(State::Maximized(_)));
+    // For a moment Windows calls it maximized while it still has its old size.
+    let is_maximized =
+        |w: WindowId| matches!(state(w), Some(State::Maximized(all)) if all.width > 700);
     soon("maximized", || {
         is_maximized(first.id) && host.strip_is_on(first.id)
     });
@@ -849,12 +947,21 @@ fn the_same_folder_opens_in_a_new_tab_every_time() {
         results.push((on_it().len() + 1, host.has_tabs(count), state(tab) == full));
         println!("{count}: {:?}, {:?}", results.last(), state(tab));
     }
+    // A place that is no folder on a disk comes back too.
+    let closed = focused();
+    let claimed = press_claimed(false, W);
+    let gone = wait_for(|| (!is_explorer(closed)).then_some(()));
+    wait_for(|| is_claimed(true, T).then_some(()));
+    let claimed = claimed && press_claimed(true, T);
+    let back = wait_for(|| (on_it().len() == 2 && host.has_tabs(3)).then_some(()));
     // Only this test's own can be open, as checked above.
     for window in on_it() {
         tabnest_win::test_hooks::close(window).unwrap();
     }
     soon("closed", || on_it().is_empty());
     assert_eq!(results, [(2, true, true), (3, true, true)]);
+    assert!(claimed && gone.is_some(), "the shortcuts");
+    assert!(back.is_some(), "Quick access didn't come back");
 }
 
 /// Also on another display than the one where Explorer opens them, and two in a row.
@@ -868,7 +975,9 @@ fn new_tabs_keep_the_window_maximized() {
     let host = Host::start(&data, &[first.id]);
     soon("a strip", || host.strip_is_on(first.id));
     tabs::maximize(&first.identity().unwrap());
-    let is_maximized = |w: WindowId| matches!(state(w), Some(State::Maximized(_)));
+    // For a moment Windows calls it maximized while it still has its old size.
+    let is_maximized =
+        |w: WindowId| matches!(state(w), Some(State::Maximized(all)) if all.width > 700);
     soon("maximized", || {
         is_maximized(first.id) && host.strip_is_on(first.id)
     });
@@ -935,7 +1044,9 @@ fn tabs_do_not_grow_when_first_shown_maximized() {
     host.click_tab(&shortcut, 0, 4);
     soon("the first tab has the focus", || focused() == ids[0]);
     tabs::maximize(&windows[0].identity().unwrap());
-    let is_maximized = |w: WindowId| matches!(state(w), Some(State::Maximized(_)));
+    // For a moment Windows calls it maximized while it still has its old size.
+    let is_maximized =
+        |w: WindowId| matches!(state(w), Some(State::Maximized(all)) if all.width > 700);
     soon("maximized", || {
         is_maximized(ids[0]) && host.strip_is_on(ids[0])
     });

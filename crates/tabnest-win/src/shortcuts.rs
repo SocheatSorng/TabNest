@@ -22,6 +22,7 @@ fn all(front: WindowId) -> Vec<(HOT_KEY_MODIFIERS, u32, Ask)> {
     let mut all = vec![
         (MOD_CONTROL, T, Ask::New),
         (MOD_CONTROL, W, Ask::Close(front)),
+        (MOD_CONTROL | MOD_SHIFT, T, Ask::Reopen),
         (MOD_CONTROL, TAB, Ask::Pick(Pick::Next)),
         (MOD_CONTROL | MOD_SHIFT, TAB, Ask::Pick(Pick::Previous)),
         (MOD_CONTROL, DIGIT_9, Ask::Pick(Pick::Last)),
@@ -95,7 +96,7 @@ mod tests {
     fn every_shortcut_is_different_and_needs_ctrl() {
         let front = WindowId(7);
         let all = all(front);
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 14);
         for (n, (modifiers, key, ask)) in all.iter().enumerate() {
             assert!(modifiers.contains(MOD_CONTROL));
             assert_eq!(asked(n, front), Some(*ask));

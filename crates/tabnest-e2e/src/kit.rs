@@ -194,6 +194,12 @@ impl<'a> TestWindow<'a> {
 impl Drop for TestWindow<'_> {
     fn drop(&mut self) {
         let _ = self.close();
+        // A tab that a failed test had reopened. The folder is this test's own, so its windows are too.
+        for window in windows(self.com) {
+            if is_inside(&self.folder(), &window.location.parsing_name) {
+                let _ = test_hooks::close(window.id);
+            }
+        }
         // Only ever removes empty folders, so nothing of anyone's can be lost.
         let _ = std::fs::remove_dir(self.root.join("inner"));
         let _ = std::fs::remove_dir(&self.root);

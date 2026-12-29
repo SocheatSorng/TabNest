@@ -108,6 +108,10 @@ Until now that only happened once, at the end.
 - With many tabs no tab had a ×, because the tabs shift when another one becomes active, and a double-click could
   then close one. The owner missed it. The active tab always has one now, with the same protection as an emoji
   tab.
+- Ctrl+Shift+T moved here from the "Later" list, at the owner's wish, because a window's own × closes all its tabs.
+  A closed window can't be asked for its folder, so a thread asks for it while the window is open: when it opens,
+  when its title changes and just before it closes. Folders are kept in memory only, and come back one at a time,
+  so that the tabs keep their order.
 - Still open in task 8: the owner's install, day of use and uninstall.
 
 ## Design decisions

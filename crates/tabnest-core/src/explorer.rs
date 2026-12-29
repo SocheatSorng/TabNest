@@ -35,6 +35,15 @@ impl Location {
         let name = self.parsing_name.to_ascii_uppercase();
         !CONTROL_PANEL.iter().any(|panel| name.contains(panel))
     }
+
+    /// Whether its full name is enough to open it again: a path, or a place like This PC. A search isn't.
+    #[must_use]
+    pub fn can_reopen(&self) -> bool {
+        let name = &self.parsing_name;
+        let drive =
+            matches!(name.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic());
+        self.is_folder() && (drive || name.starts_with(r"\\") || name.starts_with("::{"))
+    }
 }
 
 /// What Windows reported about some window, on any program.
@@ -137,6 +146,23 @@ mod tests {
             "::{21EC2020-3AEA-1069-A2DD-08002B30309D}",
         ] {
             assert!(!at(name).is_folder(), "{name}");
+        }
+    }
+
+    #[test]
+    fn folders_and_places_can_be_opened_again() {
+        for (name, can) in [
+            (r"D:\Photos", true),
+            (r"D:\", true),
+            (r"\\server\share", true),
+            ("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", true),
+            ("::{26EE0668-A00A-44D7-9371-BEB064C98683}", false),
+            ("search-ms:displayname=x", false),
+            ("https://example.com", false),
+            ("program.exe", false),
+            ("", false),
+        ] {
+            assert_eq!(at(name).can_reopen(), can, "{name}");
         }
     }
 

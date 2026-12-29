@@ -50,6 +50,7 @@ administrator rights.
 | Open a tab | **+** or Ctrl+T, or open any folder |
 | Close a tab | The **×** on the tab, a middle-click or Ctrl+W |
 | Close the window with all its tabs | The window's own **×**, at the top right |
+| Reopen what closed last | Ctrl+Shift+T. After a window's own **×**, all its tabs come back. Press it again for the one before |
 | Switch tabs | A click, Ctrl+Tab, Ctrl+Shift+Tab, or Ctrl+1 to Ctrl+8. Ctrl+9 is the last tab |
 | Change the order | Drag a tab. A blue line shows where it lands, and Esc cancels |
 | See two folders side by side | Drag a tab out of the strip, or right-click it, then **Move to its own window** |
@@ -63,6 +64,10 @@ ignores a click for a moment, so that a double-click on a tab doesn't close it.
 
 A tab keeps its emoji until you close it or TabNest stops. Nothing about it is saved. Windows 10 has no pictures
 of country flags, so those show as two letters.
+
+Ctrl+Shift+T works while a tab is in front, so open any folder first if you closed them all. TabNest remembers the
+last 20 times that something closed, in memory only, and forgets them when it stops. Searches, ZIP files and
+folders that no longer exist don't come back.
 
 The tabs follow the light, dark and high contrast settings of Windows.
 

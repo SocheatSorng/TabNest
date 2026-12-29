@@ -5,7 +5,7 @@
 )]
 
 use crate::com::Com;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::{Location, WindowId};
 use windows::Win32::Foundation::HWND;
@@ -59,11 +59,15 @@ pub fn open_windows(com: &Com) -> Result<Vec<ExplorerWindow>> {
         .collect())
 }
 
-/// Finds out whether a window that just opened shows a folder, and sends its number with the answer.
+/// Finds out which folder a window that just opened shows, and sends its number with the answer.
 ///
 /// Explorer needs a moment before it can answer, and might be stuck, so this asks from a thread of
-/// its own. If there is no answer within `limit`, the window counts as not a folder.
-pub fn ask_if_folder(window: WindowId, limit: Duration, answer: Sender<(WindowId, bool)>) {
+/// its own. The answer is `None` if it isn't a folder, or didn't say within `limit`.
+pub fn ask_for_folder(
+    window: WindowId,
+    limit: Duration,
+    answer: Sender<(WindowId, Option<Location>)>,
+) {
     std::thread::spawn(move || {
         let Ok(com) = Com::start() else { return };
         let start = Instant::now();
@@ -74,13 +78,54 @@ pub fn ask_if_folder(window: WindowId, limit: Duration, answer: Sender<(WindowId
                 read.find(|w| w.id == window)
             });
             if let Some(found) = found {
-                let _ = answer.send((window, found.location.is_folder()));
+                let folder = Some(found.location).filter(Location::is_folder);
+                let _ = answer.send((window, folder));
                 return;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let _ = answer.send((window, false));
+        let _ = answer.send((window, None));
     });
+}
+
+/// Keeps asking which places the open windows show, whenever that may have changed. It asks from a thread
+/// of its own, because Explorer might be stuck.
+pub struct Places {
+    ask: Sender<()>,
+    found: Receiver<(WindowId, Location)>,
+}
+
+impl Places {
+    #[must_use]
+    pub fn watch() -> Self {
+        let (ask, asked) = mpsc::channel();
+        let (answer, found) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok(com) = Com::start() else { return };
+            // Ends when `Places` is dropped.
+            while asked.recv().is_ok() {
+                // One look answers everything asked so far.
+                while asked.try_recv().is_ok() {}
+                for browser in browsers(&com).unwrap_or_default() {
+                    if let Ok(window) = read(&browser) {
+                        let _ = answer.send((window.id, window.location));
+                    }
+                }
+            }
+        });
+        Self { ask, found }
+    }
+
+    /// Asks again. `found` has the answer a moment later.
+    pub fn refresh(&self) {
+        // Fails only if COM couldn't start. Then nothing can be reopened, and all else works.
+        let _ = self.ask.send(());
+    }
+
+    /// What was found since the last call, also for windows that aren't tabs.
+    pub fn found(&self) -> impl Iterator<Item = (WindowId, Location)> {
+        self.found.try_iter()
+    }
 }
 
 /// The Shell's own list of open windows.

@@ -21,13 +21,13 @@ Status: confirmed by the owner on 2026-12-29.
 
 | Version 1 | Later |
 |---|---|
-| **+** button and Ctrl+T for a new tab | Reopen a closed tab (Ctrl+Shift+T) |
-| Close with **×**, Ctrl+W or middle-click | Restore tabs after a restart |
+| **+** button and Ctrl+T for a new tab | Restore tabs after a restart |
+| Close with **×**, Ctrl+W or middle-click, reopen with Ctrl+Shift+T | Duplicate a tab |
 | Switch with a click, Ctrl+Tab or Ctrl+1–9 | Drop files onto a tab to move or copy them |
 | Folders opened elsewhere become tabs (can be turned off) | Pinned tabs, tab groups and colours |
 | Drag to reorder tabs, or drag one out to its own window | Middle-click a folder to open it in a new tab |
-| Light and dark mode, correct sizes on scaled displays | Duplicate a tab |
-| Start with Windows, tray icon to pause or quit | Automatic updates |
+| Light and dark mode, correct sizes on scaled displays | Automatic updates |
+| Start with Windows, tray icon to pause or quit | |
 
 ## Other decisions
 

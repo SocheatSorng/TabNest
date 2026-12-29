@@ -192,6 +192,36 @@ fn the_program_deletes_no_files() {
     );
 }
 
+/// Where the tabs are is kept in memory only. Nothing that writes a file or the event log knows it.
+#[test]
+fn folder_names_are_never_saved() {
+    for file in [
+        "crates/tabnest-core/src/history.rs",
+        "crates/tabnest-core/src/recovery.rs",
+        "crates/tabnest-core/src/settings.rs",
+        "crates/tabnest/src/session.rs",
+        "crates/tabnest-win/src/startup.rs",
+    ] {
+        for word in ["Location", "parsing_name", "Reopen"] {
+            assert!(!read(file).contains(word), "{file} knows {word}");
+        }
+    }
+    // Only while the program is built.
+    assert_eq!(uses("fs::write("), ["crates/tabnest/build.rs"]);
+    // The third is the empty file that keeps a second copy from starting.
+    let mut written = uses("File::create(");
+    written.sort();
+    assert_eq!(
+        written,
+        [
+            "crates/tabnest-core/src/recovery.rs",
+            "crates/tabnest-core/src/settings.rs",
+            "crates/tabnest/src/session.rs"
+        ]
+    );
+    assert_eq!(uses("OpenOptions").len(), 0);
+}
+
 #[test]
 fn unsafe_code_stays_in_the_windows_crate() {
     for file in [

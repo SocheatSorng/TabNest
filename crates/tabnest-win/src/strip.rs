@@ -69,6 +69,8 @@ pub enum Ask {
     Close(WindowId),
     /// The **+** or Ctrl+T.
     New,
+    /// Ctrl+Shift+T: what closed last comes back.
+    Reopen,
     /// A shortcut for another tab.
     Pick(Pick),
     /// A right-click on a tab, at this point of the screen.
