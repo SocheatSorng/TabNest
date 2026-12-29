@@ -1,0 +1,74 @@
+# Phase 4 plan: daily use
+
+Status: proposed on 2026-12-29, waiting for the owner's approval.
+Spec: [spec.md](spec.md). Results so far: [phase3-plan.md](phase3-plan.md). Tasks are tracked in PhaseBoard,
+key TABN.
+
+## Goal
+
+TabNest becomes a normal program: you install it, it can start with Windows, and an icon beside the clock
+lets you pause it, change its settings or quit. Uninstalling leaves nothing behind.
+
+## Decisions
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | What happens to folders that are already open when TabNest starts? | They become tabs in one window, as `try` does today |
+| 2 | What does **Pause** do? | Every tab becomes a normal window at once, and new folders are left alone. **Resume** makes tabs of the open folders again. A pause ends when TabNest is next started |
+| 3 | Where are the settings? | In the tray icon's menu, as items with a tick: **Open folders as tabs** (on) and **Start with Windows** (off until you tick it, or choose it in the installer). Two switches don't need a window of their own. One can come later if there are more |
+| 4 | How does it start with Windows? | One value named `TabNest` in your own `Run` key in the registry, which Task Manager can also switch off. It needs no administrator rights. **This is a new registry entry, so it needs your yes** |
+| 5 | What may the installer change? | It installs for your account only: the program in `%LOCALAPPDATA%\Programs\TabNest`, a Start menu shortcut, and the entry in **Apps & features** that every installer needs. **That entry is also in your part of the registry** |
+| 6 | May the small desktop tests run without asking each time, as in phases 1 to 3? | Yes, with the same limits: only windows the test opened, at most five, about a minute, and a notice just before. The 20-tab test, every Explorer restart, and installing or uninstalling are not included. You do those yourself, or I ask first |
+
+If **Open folders as tabs** is off, opened folders stay normal windows, and only **+** and Ctrl+T make tabs.
+
+## Order
+
+The riskiest part comes first: changing between tabs and normal windows while the program keeps running.
+Until now that only happened once, at the end.
+
+| # | Task | Done when |
+|---|---|---|
+| 1 | Pause and resume | Pausing gives every window back with its place and taskbar button, and resuming groups them again, ten times in a row. A crash while paused changes nothing |
+| 2 | Tray icon and menu | The icon shows whether TabNest is paused, looks right on a light and a dark taskbar, and comes back after an Explorer restart |
+| 3 | A normal program | Starting it shows no console window. Starting it twice changes nothing and says it is already running. `tabnest quit` ends it cleanly, for the uninstaller |
+| 4 | Settings | Both ticks work at once and survive a restart. A damaged settings file counts as the standard settings |
+| 5 | Start with Windows | The tick adds and removes exactly one value, and shows the truth if Task Manager or another program changed it |
+| | **Checkpoint** | The owner uses the tray icon, pause and settings, and signs in to Windows once with **Start with Windows** on |
+| 6 | Tabs that stay open through an Explorer restart (TABN-15) | The test waits, the owner restarts Explorer in Task Manager, and the tabs and the tray icon are right afterwards |
+| 7 | Installer | `.\build.ps1` also makes an installer. It installs, updates over a running TabNest and uninstalls without administrator rights, and folder windows come back each time |
+| 8 | Safety review | The `security-auditor` agent reviews the registry, file deletion, `quit` and installer parts. Every must-fix item is fixed, with a test |
+| | **Checkpoint** | The owner installs, uses it for a day, and uninstalls. A before and after comparison finds nothing left behind. Then: continue, change or stop |
+
+## Design decisions
+
+**Pause** uses the same steps as quitting, which every crash and exit test already covers. The program and its
+tray icon stay, and the guard has nothing to restore while paused.
+
+**Asking a running TabNest to quit.** `tabnest quit` sends a message to TabNest's own hidden window and waits
+until every folder is back. Only programs of the same user can send it, and all it can do is quit.
+
+**Settings** are two lines in `%LOCALAPPDATA%\TabNest\settings.txt`, written to a new file first and then
+swapped, as the recovery record is. No folder names are stored.
+
+**Uninstalling** asks TabNest to quit and waits. Then it removes the program, the `Run` value and the files
+TabNest itself made, by name. It never deletes a folder with everything in it.
+
+**The tests never touch the real `Run` value or the owner's settings.** They use a test key and temporary
+folders. The owner tries the real ones.
+
+**No new dependency.** Inno Setup is already installed here, and only building the installer needs it.
+
+## Risks
+
+| Risk | What we do |
+|---|---|
+| Resuming groups a window wrongly, or loses one | Pause and resume ten times in a test, and compare every place and button |
+| TabNest starts before Explorer is ready at sign-in | Wait for the taskbar, and ask for the tray icon again when it appears. The owner signs in once to check |
+| Updating while TabNest runs leaves old files or lost tabs | The installer asks it to quit first, and stops if it doesn't |
+| Windows warns about the unsigned installer | Explain it in the README. Signing is decided in phase 5 |
+| Nobody sees an error without a console | The tray icon says what went wrong in plain words. No folder names, and nothing is written to a log |
+| The day of use from phase 3 finds a problem | It gets a task, a test and a fix before the installer is built |
+
+Not in this phase: the public GitHub repo, the recovery guide, code signing and version 1.0.0. Those are
+phase 5.
