@@ -13,6 +13,8 @@ use tabnest::app;
 use tabnest::session::{self, Session};
 use tabnest_core::explorer::WindowId;
 use tabnest_core::history::History;
+use tabnest_e2e::kit::name_of;
+use tabnest_win::startup::Startup;
 
 fn main() -> io::Result<()> {
     tabnest_win::titlebar::use_real_pixels();
@@ -26,7 +28,22 @@ fn main() -> io::Result<()> {
                 tabnest_win::launch::open_folder(name.as_ref())
             };
             let mut history = History::default();
-            let ended = app::run(folder, &numbers(windows)?, &open_new, &mut history);
+            let windows = numbers(windows)?;
+            // Only the test's own windows, also when it resumes. The owner's stay as they are.
+            let open_folders = || {
+                let mut open = windows.clone();
+                open.retain(|window| tabnest_win::titlebar::state(*window).is_some());
+                open
+            };
+            let own_key = format!(r"Software\TabNest-test-{}", std::process::id());
+            let setup = app::Setup {
+                folder,
+                name: &name_of(folder),
+                open_folders: &open_folders,
+                open_new: &open_new,
+                startup: Startup::at(&own_key, &own_key, &std::env::current_exe()?),
+            };
+            let ended = app::run(&setup, &mut history);
             println!("the strip ended: {ended:?}\n{history}");
             ended
         }

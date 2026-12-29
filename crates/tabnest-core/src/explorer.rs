@@ -76,6 +76,11 @@ impl Tracker {
         }
     }
 
+    /// Adds windows that were found in another way, so their closing is noticed.
+    pub fn learn(&mut self, open: impl IntoIterator<Item = WindowId>) {
+        self.known.extend(open);
+    }
+
     /// `is_explorer` is only asked about windows not seen before.
     pub fn handle(
         &mut self,
@@ -203,5 +208,17 @@ mod tests {
         tracker.handle(WINDOW, Signal::Destroyed, || true);
         assert_eq!(tracker.handle(WINDOW, Signal::Moved, || true), None);
         assert_eq!(tracker.handle(WINDOW, Signal::Shown, || false), None);
+    }
+
+    #[test]
+    fn a_learned_window_reports_that_it_closed() {
+        let mut tracker = Tracker::default();
+        let window = WindowId(9);
+        assert_eq!(tracker.handle(window, Signal::Destroyed, || true), None);
+        tracker.learn([window]);
+        assert_eq!(
+            tracker.handle(window, Signal::Destroyed, || false),
+            Some(Change::Closed)
+        );
     }
 }

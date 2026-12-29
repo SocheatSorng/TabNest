@@ -48,6 +48,19 @@ pub fn choose(process: u32, strip: WindowId, x: u16, letter: char) -> Result<(),
     gone.ok_or_else(|| "the menu stayed open".into())
 }
 
+/// Clicks the icon beside the clock and chooses the menu item with this letter. Call right after
+/// `Shortcut::press`.
+///
+/// # Errors
+/// If there is no such window or no menu appears.
+pub fn choose_at_icon(process: u32, letter: char) -> Result<(), String> {
+    let window = test_hooks::click_tray(process).map_err(|e| e.to_string())?;
+    wait_for(|| test_hooks::has_menu(process).then_some(())).ok_or("no menu appeared")?;
+    test_hooks::type_in_menu(window, letter).map_err(|e| e.to_string())?;
+    let gone = wait_for(|| (!test_hooks::has_menu(process)).then_some(()));
+    gone.ok_or_else(|| "the menu stayed open".into())
+}
+
 /// An Explorer window this test opened, on its own temporary folder. Closed when dropped.
 pub struct TestWindow<'a> {
     com: &'a Com,
@@ -192,6 +205,13 @@ pub fn windows(com: &Com) -> Vec<ExplorerWindow> {
     open_windows(com).unwrap_or_default()
 }
 
+/// The name of a stand-in, never the real program's.
+#[must_use]
+pub fn name_of(folder: &Path) -> String {
+    let name = folder.file_name().unwrap_or_default();
+    format!("test {}", name.to_string_lossy())
+}
+
 /// The stand-in's own data folder, so the real one is never used.
 pub struct DataFolder(PathBuf);
 
@@ -209,6 +229,12 @@ impl DataFolder {
     pub fn path(&self) -> &Path {
         &self.0
     }
+
+    /// By which the stand-in that uses this folder can be found.
+    #[must_use]
+    pub fn name(&self) -> String {
+        name_of(&self.0)
+    }
 }
 
 impl Drop for DataFolder {
@@ -220,6 +246,8 @@ impl Drop for DataFolder {
                 "recovery.tmp",
                 "tabnest.lock",
                 "new-tab.txt",
+                "settings.txt",
+                "settings.tmp",
             ] {
                 let _ = std::fs::remove_file(self.0.join(file));
             }

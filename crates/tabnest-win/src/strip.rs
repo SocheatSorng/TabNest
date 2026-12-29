@@ -226,7 +226,7 @@ impl Shared {
 }
 
 /// A mouse message's position. It can be negative while the button is held outside the strip.
-fn position(point: LPARAM) -> (i32, i32) {
+pub(crate) fn position(point: LPARAM) -> (i32, i32) {
     let half = |bits: isize| {
         let low = u16::try_from(bits & 0xFFFF).unwrap_or_default();
         i32::from(low.cast_signed())

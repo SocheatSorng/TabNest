@@ -90,6 +90,16 @@ fn menu_items_in_the_readme_exist() {
         assert!(read("README.md").contains(&format!("**{item}**")), "{item}");
         assert!(menu.contains(&format!("\"{item}\"")), "{item}");
     }
+    let tray = read("crates/tabnest-win/src/tray.rs").replace('&', "");
+    for item in [
+        "Open folders as tabs",
+        "Start with Windows",
+        "Pause",
+        "Resume",
+    ] {
+        assert!(read("README.md").contains(&format!("**{item}**")), "{item}");
+        assert!(tray.contains(&format!("\"{item}\"")), "{item}");
+    }
 }
 
 #[test]

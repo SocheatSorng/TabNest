@@ -7,6 +7,7 @@ mod png;
 use std::io;
 use std::path::Path;
 use tabnest_core::explorer::WindowId;
+use tabnest_core::icon::pixels;
 use tabnest_core::layout::{self, Area, Spot, scaled};
 use tabnest_win::look::Scene;
 use tabnest_win::strip::View;
@@ -164,6 +165,49 @@ fn sheet(palette: Palette, dpi: i32) -> io::Result<Sheet> {
     Ok(sheet)
 }
 
+/// The icon beside the clock, in every size Windows asks for. Each at its real size and eight times larger,
+/// on a light and a dark taskbar.
+fn icons() -> Sheet {
+    const ZOOM: usize = 8;
+    let mut sheet = Sheet {
+        width: 1000,
+        pixels: vec![],
+    };
+    for taskbar in [Colour(0x00F3_F3F3), Colour(0x0010_1010)] {
+        for paused in [false, true] {
+            let top = sheet.pixels.len() / sheet.width;
+            sheet.fill(276, taskbar);
+            let mut left = 10;
+            for size in [16usize, 20, 24, 32] {
+                let icon = pixels(u32::try_from(size).unwrap_or(16), paused);
+                let icon: Vec<u32> = icon.iter().map(|p| over(*p, taskbar.0)).collect();
+                let large: Vec<u32> = (0..size * size * ZOOM * ZOOM)
+                    .filter_map(|n| {
+                        let (x, y) = (n % (size * ZOOM), n / (size * ZOOM));
+                        icon.get(y / ZOOM * size + x / ZOOM).copied()
+                    })
+                    .collect();
+                for (width, picture) in [(size, &icon), (size * ZOOM, &large)] {
+                    let width = i32::try_from(width).unwrap_or(1);
+                    sheet.put(left, top + 10, width, picture);
+                    left += width + 10;
+                }
+            }
+        }
+    }
+    sheet
+}
+
+/// A see-through pixel on a background.
+fn over(pixel: u32, behind: u32) -> u32 {
+    let alpha = pixel >> 24;
+    let part = |shift: u32| {
+        let (front, back) = (pixel >> shift & 0xFF, behind >> shift & 0xFF);
+        ((front * alpha + back * (255 - alpha)) / 255) << shift
+    };
+    part(16) | part(8) | part(0)
+}
+
 fn main() -> io::Result<()> {
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("out");
     std::fs::create_dir_all(&out)?;
@@ -180,6 +224,12 @@ fn main() -> io::Result<()> {
             println!("tools/ui-harness/out/{file}");
         }
     }
+    let sheet = icons();
+    std::fs::write(
+        out.join("icons.png"),
+        png::encode(sheet.width, &sheet.pixels),
+    )?;
+    println!("tools/ui-harness/out/icons.png");
     Ok(())
 }
 

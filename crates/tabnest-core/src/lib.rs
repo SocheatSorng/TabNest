@@ -4,6 +4,8 @@
 pub mod explorer;
 pub mod group;
 pub mod history;
+pub mod icon;
 pub mod layout;
 pub mod recovery;
+pub mod settings;
 pub mod support;

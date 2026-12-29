@@ -4,6 +4,7 @@
 use crate::session::Session;
 use std::collections::HashMap;
 use std::io;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -12,12 +13,15 @@ use tabnest_core::group::{Closed, Group};
 use tabnest_core::history::History;
 use tabnest_core::layout::{self, Area, Place, Shown};
 use tabnest_core::recovery::Identity;
+use tabnest_core::settings::Settings;
 use tabnest_win::events::Watcher;
 use tabnest_win::explorer::{ask_if_folder, is_explorer};
 use tabnest_win::ghost::Ghost;
+use tabnest_win::startup::{Startup, Status};
 use tabnest_win::strip::{Ask, Strip, View};
 use tabnest_win::tabs;
 use tabnest_win::titlebar::{self, State};
+use tabnest_win::tray::{self, Choice, Tray};
 
 /// How often to check on the guard and the strip when nothing else happens.
 const IDLE: Duration = Duration::from_millis(500);
@@ -39,40 +43,49 @@ const SOON: Duration = Duration::from_millis(5);
 /// How far outside its own strip a dragged tab still counts as inside, at 100% scale.
 const NEAR: i32 = 20;
 
-/// Groups `windows`, if any, and every folder opened later. Runs until the user quits, also while no
-/// folder is open. `open_new` opens the window for a new tab.
+/// What the program and the desktop tests do differently.
+pub struct Setup<'a> {
+    /// Where the recovery record and the settings are.
+    pub folder: &'a Path,
+    /// By which other copies find this one.
+    pub name: &'a str,
+    /// The folder windows that are open now. The first becomes the active tab.
+    pub open_folders: &'a dyn Fn() -> Vec<WindowId>,
+    /// Opens the window for a new tab.
+    pub open_new: &'a dyn Fn() -> io::Result<()>,
+    pub startup: Startup,
+}
+
+/// Groups the folders that are open, if any, and every folder opened later. Runs until the user quits,
+/// also while no folder is open.
 ///
 /// `history` holds the last events, to explain it if something goes wrong.
 ///
 /// # Errors
-/// If a window can't be taken into care, or a strip can't be made.
-pub fn run(
-    folder: &Path,
-    windows: &[WindowId],
-    open_new: &dyn Fn() -> io::Result<()>,
-    history: &mut History,
-) -> io::Result<()> {
-    let group = Group::new(windows);
+/// If another copy is running, or a strip or the guard can't be made.
+pub fn run(setup: &Setup, history: &mut History) -> io::Result<()> {
     let watcher = Watcher::start().map_err(io::Error::other)?;
-    let mut session = Session::start(folder)?;
-    for window in group.tabs() {
-        session.adopt(*window)?;
-    }
+    let session = Session::start(setup.folder)?;
     let mut app = App {
         care: Care {
             session,
             history,
             calm: false,
         },
-        bars: vec![Bar::new(group)?],
+        bars: vec![Bar::new(Group::default())?],
         opening: HashMap::new(),
         moved: None,
         drag: None,
-        open_new,
+        wanted: None,
+        paused: false,
+        settings: Settings::load(setup.folder),
+        tray: Tray::create(setup.name).map_err(io::Error::other)?,
+        setup,
     };
-    let mut tracker = Tracker::new(windows.iter().copied());
+    let mut tracker = Tracker::default();
     let (answers, answered) = mpsc::channel();
-    app.settle_all();
+    app.group_open_folders(&mut tracker);
+    app.tray.show(false);
     let mut updated = Instant::now();
     let mut new_taskbar = false;
     loop {
@@ -95,7 +108,7 @@ pub fn run(
             stale |= signal == Signal::Focused;
             if let Some(change) = tracker.handle(window, signal, || is_explorer(window)) {
                 stale = true;
-                if change == Change::Opened {
+                if change == Change::Opened && !app.paused {
                     app.receive(window);
                     ask_if_folder(window, OPENING, answers.clone());
                 }
@@ -128,10 +141,15 @@ pub fn run(
             }
             app.answer(strip, ask);
         }
-        app.watch_moved();
-        for bar in &app.bars {
-            new_taskbar |= bar.strip.taskbar_is_new();
+        for ask in app.tray.asks() {
+            stale = true;
+            if app.answer_tray(ask, &mut tracker).is_break() {
+                app.care.history.note("asked to stop", 0);
+                return Ok(());
+            }
         }
+        app.watch_moved();
+        new_taskbar |= app.hears_new_taskbar();
         if new_taskbar && app.care.session.reconnect_taskbar().is_ok() {
             // A new taskbar gives every window a button again.
             new_taskbar = false;
@@ -145,6 +163,7 @@ pub fn run(
                 bar.update(&mut app.care);
             }
             app.claim_shortcuts();
+            app.tray.show(app.paused);
             updated = Instant::now();
         }
     }
@@ -179,10 +198,114 @@ struct App<'a> {
     moved: Option<(Identity, Instant)>,
     /// The tab being dragged, and the label that follows the pointer.
     drag: Option<(WindowId, Option<Ghost>)>,
-    open_new: &'a dyn Fn() -> io::Result<()>,
+    /// When a new tab was last asked for, until its window opens.
+    wanted: Option<Instant>,
+    /// Every folder is a normal window, and stays one.
+    paused: bool,
+    settings: Settings,
+    tray: Tray,
+    setup: &'a Setup<'a>,
 }
 
 impl App<'_> {
+    /// Makes tabs of the folders that are open, in one window.
+    fn group_open_folders(&mut self, tracker: &mut Tracker) {
+        let mut windows = (self.setup.open_folders)();
+        // One that has just closed, or can't be recorded, isn't touched.
+        windows.retain(|window| self.care.session.adopt(*window).is_ok());
+        if let Some(bar) = self.bars.first_mut() {
+            bar.group = Group::new(&windows);
+        }
+        self.settle_all();
+        tracker.learn(windows);
+    }
+
+    /// Makes every tab a normal window again, as it was before.
+    fn pause(&mut self) {
+        self.end_drag();
+        self.opening.clear();
+        self.moved = None;
+        self.wanted = None;
+        self.bars.truncate(1);
+        for bar in &mut self.bars {
+            bar.group = Group::default();
+            bar.arriving = None;
+            // Hides the strip, and gives the shortcuts back at the next look.
+            bar.update(&mut self.care);
+        }
+        let released = self.care.session.release_all().is_ok();
+        let event = if released { "paused" } else { "paused badly" };
+        self.care.history.note(event, 0);
+        self.paused = true;
+    }
+
+    /// Does what was asked for at the icon. `Break` means quit.
+    fn answer_tray(&mut self, ask: tray::Ask, tracker: &mut Tracker) -> ControlFlow<()> {
+        let (x, y) = match ask {
+            tray::Ask::Menu(x, y) => (x, y),
+            tray::Ask::Hello => {
+                self.tray
+                    .say("TabNest is already running. Click this icon for its menu.");
+                return ControlFlow::Continue(());
+            }
+            tray::Ask::Quit => return ControlFlow::Break(()),
+        };
+        let state = tray::State {
+            open_as_tabs: self.settings.open_as_tabs,
+            starts_with_windows: self.setup.startup.status() == Status::On,
+            paused: self.paused,
+        };
+        match self.tray.menu(state, x, y) {
+            None => {}
+            Some(Choice::Quit) => return ControlFlow::Break(()),
+            Some(Choice::Pause) if self.paused => {
+                self.care.history.note("resumed", 0);
+                self.paused = false;
+                self.group_open_folders(tracker);
+            }
+            Some(Choice::Pause) => self.pause(),
+            Some(Choice::OpenAsTabs) => {
+                self.settings.open_as_tabs = !self.settings.open_as_tabs;
+                if self.settings.save(self.setup.folder).is_err() {
+                    self.tray
+                        .say("This setting couldn't be saved. It lasts until TabNest stops.");
+                }
+            }
+            Some(Choice::StartWithWindows) => self.change_startup(),
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Whether Explorer has restarted. Its new taskbar has no icon of ours yet.
+    fn hears_new_taskbar(&mut self) -> bool {
+        let new = self
+            .bars
+            .iter()
+            .fold(false, |new, bar| bar.strip.taskbar_is_new() | new);
+        if new {
+            self.tray.lost();
+        }
+        new
+    }
+
+    fn change_startup(&self) {
+        let startup = &self.setup.startup;
+        let changed = match startup.status() {
+            Status::On => startup.set(false),
+            Status::Off => startup.set(true),
+            // That was the user's own choice, in a place that belongs to Windows.
+            Status::SwitchedOff => {
+                self.tray.say(
+                    "Task Manager has switched this off. Turn TabNest on there, under Startup.",
+                );
+                return;
+            }
+        };
+        if changed.is_err() {
+            self.tray.say("Windows didn't let TabNest change this.");
+        }
+    }
+
     /// The strip with this window number.
     fn bar(&self, strip: WindowId) -> Option<&Bar> {
         self.bars.iter().find(|bar| bar.strip.id() == strip)
@@ -309,7 +432,8 @@ impl App<'_> {
                 care.history.note(event, window.0);
             }
             Ask::New => {
-                let opened = (self.open_new)().is_ok();
+                let opened = (self.setup.open_new)().is_ok();
+                self.wanted = opened.then(Instant::now);
                 let event = if opened { "new tab" } else { "new tab failed" };
                 care.history.note(event, 0);
             }
@@ -571,14 +695,29 @@ impl App<'_> {
 
     /// Makes a new window the last and active tab of the strip used last, at once. Explorer takes about
     /// 200 ms to say what it shows, and nearly always it is a folder. If not, `send_back` undoes this.
+    ///
+    /// If opened folders shouldn't become tabs, it gets a strip of its own instead, so that **+** works
+    /// there. Only a new tab that was asked for still joins the others.
     fn receive(&mut self, window: WindowId) {
         let known = self.home(window).is_some();
+        let wanted = self.wanted.take();
+        let joins =
+            self.settings.open_as_tabs || wanted.is_some_and(|when| when.elapsed() < OPENING);
+        let in_use = |bar: &Bar| bar.group.active().is_some();
+        if !known && !joins && self.bars.first().is_some_and(in_use) {
+            let Ok(own) = Bar::new(Group::default()) else {
+                self.care.history.note("no second strip", window.0);
+                return;
+            };
+            self.bars.insert(0, own);
+        }
         let care = &mut self.care;
         let Some(bar) = self.bars.first_mut().filter(|_| !known) else {
             return;
         };
         // If it can't be recorded it isn't touched, and stays a normal window.
         if care.session.adopt(window).is_err() {
+            self.tidy();
             return;
         }
         care.history.note("opened", window.0);

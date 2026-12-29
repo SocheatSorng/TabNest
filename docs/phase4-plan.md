@@ -20,7 +20,8 @@ lets you pause it, change its settings or quit. Uninstalling leaves nothing behi
 | 5 | What may the installer change? | It installs for your account only: the program in `%LOCALAPPDATA%\Programs\TabNest`, a Start menu shortcut, and the entry in **Apps & features** that every installer needs. **That entry is also in your part of the registry** |
 | 6 | May the small desktop tests run without asking each time, as in phases 1 to 3? | Yes, with the same limits: only windows the test opened, at most five, about a minute, and a notice just before. The 20-tab test, every Explorer restart, and installing or uninstalling are not included. You do those yourself, or I ask first |
 
-If **Open folders as tabs** is off, opened folders stay normal windows, and only **+** and Ctrl+T make tabs.
+If **Open folders as tabs** is off, each opened folder keeps a window of its own, and only **+** and Ctrl+T
+add tabs. That window gets a strip too, or there would be no **+** to click.
 
 ## Order
 
@@ -39,6 +40,19 @@ Until now that only happened once, at the end.
 | 7 | Installer | `.\build.ps1` also makes an installer. It installs, updates over a running TabNest and uninstalls without administrator rights, and folder windows come back each time |
 | 8 | Safety review | The `security-auditor` agent reviews the registry, file deletion, `quit` and installer parts. Every must-fix item is fixed, with a test |
 | | **Checkpoint** | The owner installs, uses it for a day, and uninstalls. A before and after comparison finds nothing left behind. Then: continue, change or stop |
+
+## Results
+
+- Tasks 1 to 5 were built on 2026-12-29. The desktop tests pass. The owner's first try is still to come.
+- Pausing and resuming ten times in a row gave three windows back each time, with their places and taskbar
+  buttons. A crash during a pause moved nothing.
+- `tabnest quit` ends in about 0.1 to 0.2 seconds, also with a menu open. Explorer moves its windows back by
+  itself, up to 65 ms after that.
+- Three older desktop tests failed once each in between. Two didn't wait long enough, and do now. The third,
+  `opened_folders_become_tabs`, isn't explained: once, a window seemed covered or without its strip for ten
+  seconds. A window of another program had just taken the focus. It passed 43 more openings, and now says what
+  covers the window if it happens again.
+- Not tried yet: the real icon on the taskbar, after an Explorer restart too, and a real sign-in.
 
 ## Design decisions
 

@@ -6,7 +6,8 @@ Intent: [docs/intent/explorer-tabs.md](docs/intent/explorer-tabs.md). Spec and p
 
 ## Commands
 
-- Run: `cargo run -p tabnest`. Adding `-- try` groups every open folder window, so only the owner runs that
+- Run: `cargo run -p tabnest`. It groups every open folder window, so only the owner runs that. For a safe
+  look at the program: `cargo run -p tabnest -- version`
 - Format: `cargo fmt --all --check`
 - Lint: `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
 - Test: `cargo test --workspace --locked`

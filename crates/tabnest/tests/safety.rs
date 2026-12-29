@@ -115,6 +115,36 @@ fn uses(word: &str) -> Vec<String> {
     found
 }
 
+/// One value in the user's own startup list, and nothing else.
+#[test]
+fn the_registry_is_written_in_one_place_only() {
+    let place = "crates/tabnest-win/src/startup.rs";
+    let program = |word: &str| {
+        let text = read(place);
+        let (code, _) = text.split_once("#[cfg(test)]").unwrap();
+        code.matches(word).count()
+    };
+    for word in ["RegSetKeyValueW(", "RegDeleteKeyValueW("] {
+        assert!(uses(word).iter().all(|file| file == place), "{word}");
+        assert_eq!(program(word), 1, "{word}");
+    }
+    assert_eq!(program("RegDeleteTree"), 0);
+    let others = [
+        "RegCreateKey",
+        "RegOpenKey",
+        "RegSetValue",
+        "RegDeleteKeyW",
+        "RegDeleteKeyEx",
+        "RegDeleteValue",
+        "SHSetValue",
+        "SHDelete",
+        "SHRegSet",
+    ];
+    for word in others {
+        assert!(uses(word).is_empty(), "{word}");
+    }
+}
+
 /// The only program started is the guard. An `explorer.exe` started by us could become the desktop.
 #[test]
 fn no_other_program_is_started() {
@@ -153,7 +183,9 @@ fn repository_holds_no_personal_paths() {
 #[cfg(windows)]
 #[test]
 fn program_reports_its_version_and_refuses_other_windows_versions() {
+    // Never without a command here: that would group the folders that are open on this PC.
     let output = Command::new(env!("CARGO_BIN_EXE_tabnest"))
+        .arg("version")
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&output.stdout);

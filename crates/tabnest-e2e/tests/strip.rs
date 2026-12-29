@@ -13,7 +13,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::{Signal, WindowId};
 use tabnest_core::layout::{self, Area, Place};
-use tabnest_e2e::kit::{DataFolder, TestWindow, choose, repeats, wait_for};
+use tabnest_e2e::kit::{DataFolder, TestWindow, choose, choose_at_icon, repeats, wait_for};
 use tabnest_win::com::Com;
 use tabnest_win::events::Watcher;
 use tabnest_win::explorer::{ask_if_folder, is_explorer};
@@ -21,10 +21,11 @@ use tabnest_win::launch;
 use tabnest_win::tabs;
 use tabnest_win::test_hooks::{
     Button, Elsewhere, End, Shortcut, click_strip, drag, explorer_windows_on_taskbar, is_claimed,
-    is_escape_claimed, let_go, order, press_claimed, press_claimed_escape, screen_colours,
+    is_escape_claimed, kind, let_go, order, press_claimed, press_claimed_escape, screen_colours,
     strip_of, strips_of, tab_order, tabs_in, window_at,
 };
 use tabnest_win::titlebar::{State, dpi, in_front as focused, room_at, state};
+use tabnest_win::tray::running;
 
 const T: u16 = 0x54;
 const TAB: u16 = 0x09;
@@ -120,7 +121,8 @@ impl Host {
     }
 
     fn tab_among(&self, index: usize, count: usize, active: usize) -> (u16, u16) {
-        let width = self.strip().unwrap().width;
+        // While a window is still growing, its strip lags a moment behind.
+        let width = wait_for(|| self.strip()).unwrap().width;
         let tab = layout::tabs(width, count, active, self.dpi())[index];
         let edge = |x: i32| u16::try_from(x).unwrap();
         (edge(tab.left), edge(tab.left + tab.width))
@@ -186,6 +188,11 @@ impl Host {
         choose(self.0.id(), strip, x, letter).unwrap();
     }
 
+    fn choose_at_icon(&self, shortcut: &Shortcut, letter: char) {
+        assert!((0..3).any(|_| shortcut.press()));
+        choose_at_icon(self.0.id(), letter).unwrap();
+    }
+
     /// Which windows this strip shows, from left to right.
     fn order(&self) -> Vec<WindowId> {
         self.strip_id()
@@ -232,6 +239,15 @@ fn in_front(window: WindowId) -> bool {
         return false;
     };
     window_at(at.left + at.width / 2, at.top + at.height / 2) == window
+}
+
+/// Which window lies over the middle of this one, and what kind it is. Never its name.
+fn covering(window: WindowId) -> String {
+    let Some(State::Normal(at) | State::Maximized(at)) = state(window) else {
+        return "nothing".into();
+    };
+    let over = window_at(at.left + at.width / 2, at.top + at.height / 2);
+    format!("{over:?} ({})", kind(over))
 }
 
 /// The folder windows on the taskbar, once the last test's own have gone from it.
@@ -447,9 +463,16 @@ fn opened_folders_become_tabs() {
             });
             assert!(state(first.id) == Some(group), "the group moved");
             opened.close().unwrap();
-            soon("the first tab is back", || {
-                in_front(first.id) && host.strip_is_on(first.id)
-            });
+            let back = || [in_front(first.id), host.strip_is_on(first.id)];
+            assert!(
+                wait_for(|| (back() == [true; 2]).then_some(())).is_some(),
+                "opening {n}: front, strip: {:?}; {:?}, strips {:?}; {:?} has the focus, {} covers it",
+                back(),
+                state(first.id),
+                strips_of(process),
+                focused(),
+                covering(first.id)
+            );
             joined
         })
         .collect();
@@ -934,6 +957,7 @@ fn every_window_with_tabs_has_its_own_strip() {
     press(TAB, ids[2]);
 
     // Its strip goes with its last tab, and the other one stays.
+    soon("claimed", || is_claimed(false, W));
     assert!(press_claimed(false, W));
     soon("one closed", || {
         !is_explorer(ids[2]) && host.on(fourth.id).has_tabs(1)
@@ -949,6 +973,143 @@ fn every_window_with_tabs_has_its_own_strip() {
     host.0.kill().unwrap();
     soon("a crash gives all back", || {
         explorer_windows_on_taskbar(&com) == Ok(before + 3)
+    });
+}
+
+#[test]
+fn pausing_gives_every_window_back() {
+    let com = Com::start().unwrap();
+    let before = settled_taskbar(&com);
+    let windows = [(); 3].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for (window, at) in windows.iter().zip([20, 120, 320]) {
+        window.move_to(at, at / 2).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let places = ids.map(state);
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("pause").unwrap();
+    let mut host = Host::start(&data, &ids);
+    let grouped = || {
+        host.has_tabs(3)
+            && host.strip_shows(ids[0])
+            && ids.iter().all(|w| state(*w) == places[0])
+            && explorer_windows_on_taskbar(&com) == Ok(before + 1)
+    };
+    let given_back = || {
+        ids.map(state) == places
+            && host.strip().is_none()
+            && !is_claimed(false, TAB)
+            && explorer_windows_on_taskbar(&com) == Ok(before + 3)
+    };
+    for round in 0..10 {
+        soon(&format!("grouped, round {round}"), grouped);
+        host.choose_at_icon(&shortcut, 'p');
+        soon(&format!("given back, round {round}"), given_back);
+        if round == 9 {
+            break;
+        }
+        host.choose_at_icon(&shortcut, 'r');
+    }
+
+    // A folder opened during a pause is left alone.
+    let fourth = TestWindow::open(&com).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(host.strip().is_none(), "a strip appeared during the pause");
+    fourth.close().unwrap();
+
+    // A closed window doesn't come back as a tab.
+    windows[2].close().unwrap();
+    host.choose_at_icon(&shortcut, 'r');
+    soon("grouped without the closed one", || host.has_tabs(2));
+    host.choose_at_icon(&shortcut, 'p');
+    let two = [ids[0], ids[1]];
+    let back = || two.map(state) == [places[0], places[1]];
+    soon("given back once more", back);
+    host.0.kill().unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(back(), "a crash during the pause moved a window");
+    assert_eq!(explorer_windows_on_taskbar(&com), Ok(before + 2));
+}
+
+#[test]
+fn another_copy_can_ask_it_to_quit() {
+    let com = Com::start().unwrap();
+    let before = settled_taskbar(&com);
+    let windows = [(); 2].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    windows[0].move_to(20, 20).unwrap();
+    windows[1].move_to(300, 200).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let places = ids.map(state);
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("quit").unwrap();
+    let mut host = Host::start(&data, &ids);
+    soon("grouped", || host.has_tabs(2) && state(ids[1]) == places[0]);
+
+    let first = running(&data.name()).unwrap();
+    first.hello();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(host.has_tabs(2), "a second start changed something");
+
+    // An open menu must not keep it waiting.
+    assert!((0..3).any(|_| shortcut.press()));
+    tabnest_win::test_hooks::click_tray(host.0.id()).unwrap();
+    soon("a menu", || tabnest_win::test_hooks::has_menu(host.0.id()));
+    let start = Instant::now();
+    assert!(first.quit(Duration::from_secs(10)), "it didn't quit");
+    println!("ms to quit: {}", start.elapsed().as_millis());
+    assert!(host.0.wait().unwrap().success());
+    // Everything is done by then, also the guard: its lock file can go.
+    std::fs::remove_file(data.path().join("tabnest.lock")).unwrap();
+    // Explorer moves its windows itself, a moment after it was asked.
+    let late = soon("every window is back", || {
+        ids.map(state) == places && explorer_windows_on_taskbar(&com) == Ok(before + 2)
+    });
+    println!("ms until the windows were back: {}", late.as_millis());
+    assert!(late < Duration::from_secs(1), "too late: {late:?}");
+    assert!(running(&data.name()).is_none());
+}
+
+#[test]
+fn opened_folders_can_stay_windows_of_their_own() {
+    let com = Com::start().unwrap();
+    let before = settled_taskbar(&com);
+    let first = TestWindow::open(&com).unwrap();
+    first.move_to(20, 20).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("setting").unwrap();
+    let host = Host::start(&data, &[first.id]);
+    soon("grouped", || host.on(first.id).has_tabs(1));
+    host.choose_at_icon(&shortcut, 'o');
+    let file = data.path().join("settings.txt");
+    soon("saved", || {
+        std::fs::read_to_string(&file).is_ok_and(|text| text.contains(": no"))
+    });
+
+    let second = TestWindow::open(&com).unwrap();
+    second.move_to(400, 250).unwrap();
+    soon("it has a strip of its own", || {
+        host.on(second.id).has_tabs(1) && host.on(first.id).has_tabs(1)
+    });
+    assert_eq!(explorer_windows_on_taskbar(&com), Ok(before + 2));
+
+    // The + still makes a tab in its own window.
+    host.on(first.id);
+    let third = new_tab(&com, &data, || host.click_plus(&shortcut));
+    soon("the + made a tab", || {
+        state(third.id) == state(first.id) && host.on(third.id).has_tabs(2)
+    });
+    assert!(host.on(second.id).has_tabs(1), "it joined the wrong window");
+
+    host.choose_at_icon(&shortcut, 'o');
+    soon("saved again", || {
+        std::fs::read_to_string(&file).is_ok_and(|text| text.contains(": yes"))
+    });
+    let fourth = TestWindow::open(&com).unwrap();
+    soon("folders become tabs again", || {
+        host.on(fourth.id).has_tabs(3)
     });
 }
 

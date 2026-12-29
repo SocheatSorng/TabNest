@@ -24,14 +24,50 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::IWebBrowser2;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW,
-    GA_ROOT, GW_HWNDNEXT, GetAncestor, GetForegroundWindow, GetMessageW, GetShellWindow,
-    GetTopWindow, GetWindow, GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE,
-    PeekMessageW, PostMessageW, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
-    SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, WM_CHAR, WM_CLOSE, WM_HOTKEY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
-    WM_RBUTTONUP, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WindowFromPoint,
+    GA_ROOT, GW_HWNDNEXT, GetAncestor, GetClassNameW, GetForegroundWindow, GetMessageW,
+    GetShellWindow, GetTopWindow, GetWindow, GetWindowThreadProcessId, IsWindowVisible, MSG,
+    PM_REMOVE, PeekMessageW, PostMessageW, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, WM_CHAR, WM_CLOSE,
+    WM_CONTEXTMENU, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONUP, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    WindowFromPoint,
 };
 use windows::core::{BSTR, Interface, Result, w};
+
+/// What kind of window this is, as its program calls it.
+#[must_use]
+pub fn kind(window: WindowId) -> String {
+    let mut name = [0; 256];
+    // SAFETY: the buffer is live and writable, and Windows gets its length.
+    let length = unsafe { GetClassNameW(handle(window), &mut name) };
+    let name = name.get(..usize::try_from(length).unwrap_or(0));
+    String::from_utf16_lossy(name.unwrap_or_default())
+}
+
+/// Clicks the icon beside the clock: the window behind it hears the same message as for a real click.
+///
+/// # Errors
+/// If that program has no such window.
+pub fn click_tray(process: u32) -> Result<WindowId> {
+    // SAFETY: takes a plain process number.
+    let _ = unsafe { AllowSetForegroundWindow(process) };
+    let mut last = None;
+    loop {
+        // SAFETY: a plain window number and fixed text. The search ends with an error.
+        let window = unsafe { FindWindowExW(None, last, crate::tray::CLASS, None) }?;
+        let mut owner = 0;
+        // SAFETY: `owner` is a live out-pointer.
+        unsafe { GetWindowThreadProcessId(window, Some(&raw mut owner)) };
+        if owner == process {
+            let click = LPARAM(isize::try_from(WM_CONTEXTMENU).unwrap_or(0));
+            let point = WPARAM(0x012C_012C);
+            // SAFETY: the message carries only numbers.
+            unsafe { PostMessageW(Some(window), crate::tray::CLICKED, point, click) }?;
+            return Ok(WindowId(window.0 as isize));
+        }
+        last = Some(window);
+    }
+}
 
 /// Asks a window to close, like clicking its ×.
 ///

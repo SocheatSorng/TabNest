@@ -23,6 +23,12 @@ pub const GUARD: &str = "--guard";
 /// How long to wait for a guard that is still repairing.
 const LOCK_LIMIT: Duration = Duration::from_secs(5);
 
+/// How long to wait for a taskbar. At sign-in this can start before Explorer is ready.
+const TASKBAR_LIMIT: Duration = Duration::from_secs(60);
+
+/// How long the guard may take to end after a normal end.
+const GUARD_LIMIT: Duration = Duration::from_secs(5);
+
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub struct Session {
@@ -31,7 +37,7 @@ pub struct Session {
     taskbar: Taskbar,
     guard: Child,
     /// Held while running, so two copies never share one record.
-    _lock: File,
+    lock: File,
 }
 
 impl Session {
@@ -43,14 +49,14 @@ impl Session {
         fs::create_dir_all(folder)?;
         let lock = lock(folder)?;
         let mut record = Record::load(folder);
-        let taskbar = Taskbar::connect().map_err(io::Error::other)?;
+        let taskbar = first_taskbar()?;
         repair(&mut record, &taskbar)?;
         Ok(Self {
             folder: folder.to_path_buf(),
             record,
             taskbar,
             guard: start_guard(folder)?,
-            _lock: lock,
+            lock,
         })
     }
 
@@ -70,6 +76,14 @@ impl Session {
     /// If the record can't be written. The window is then put back again at the end.
     pub fn release(&mut self, window: WindowId) -> io::Result<()> {
         repair_some(&mut self.record, &self.taskbar, |w| w == window)
+    }
+
+    /// Puts every window back as it was and stops caring for them.
+    ///
+    /// # Errors
+    /// If the record can't be written. The windows are then put back again at the end.
+    pub fn release_all(&mut self) -> io::Result<()> {
+        repair(&mut self.record, &self.taskbar)
     }
 
     /// Gives a tab a place of its own, with a taskbar button. It stays in care, and this place is now
@@ -164,7 +178,14 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = repair(&mut self.record, &self.taskbar);
-        // The guard's pipe closes next. It finds the record empty, or finishes the job.
+        // Without its pipe and with the lock free, the guard finds the record empty, or finishes the job.
+        let _ = self.lock.unlock();
+        drop(self.guard.stdin.take());
+        // It runs from the same file, which an update or the uninstaller couldn't replace until it ends.
+        let start = Instant::now();
+        while matches!(self.guard.try_wait(), Ok(None)) && start.elapsed() < GUARD_LIMIT {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -194,6 +215,19 @@ pub fn guard(folder: &Path) -> io::Result<()> {
     let _lock = lock(folder)?;
     let taskbar = Taskbar::connect().map_err(io::Error::other)?;
     repair(&mut Record::load(folder), &taskbar)
+}
+
+fn first_taskbar() -> io::Result<Taskbar> {
+    let start = Instant::now();
+    loop {
+        match Taskbar::connect() {
+            Ok(taskbar) => return Ok(taskbar),
+            Err(_) if start.elapsed() < TASKBAR_LIMIT => {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Err(error) => return Err(io::Error::other(error)),
+        }
+    }
 }
 
 fn lock(folder: &Path) -> io::Result<File> {

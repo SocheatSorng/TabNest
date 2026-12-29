@@ -10,6 +10,7 @@ pub mod launch;
 pub mod look;
 mod menu;
 mod shortcuts;
+pub mod startup;
 pub mod strip;
 pub mod tabs;
 pub mod taskbar;
@@ -17,6 +18,7 @@ pub mod taskbar;
 pub mod test_hooks;
 pub mod theme;
 pub mod titlebar;
+pub mod tray;
 pub mod version;
 
 /// True only in the desktop tests' build.
