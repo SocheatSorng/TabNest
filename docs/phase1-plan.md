@@ -73,7 +73,7 @@ Gate results (2026-12-29, release build, 100 tries each):
 | An opened folder is a tab within 250 ms in 95 of 100 | Passed: 100 of 100, longest 232 ms |
 | Ending TabNest abruptly brings back every window | Passed: 100 of 100, longest 91 ms. Places and taskbar buttons checked |
 | The strip follows the window | Passed for moving, maximizing, minimizing and restoring. Snapping and resizing by hand: on the steps given to the owner, who said it works well, but not confirmed one by one |
-| Restarting Explorer | Not known yet. The first try ended early: Windows didn't bring Explorer back after a forced end. The owner restarts it from Task Manager instead |
+| Restarting Explorer | Half known. When the tabs close with Explorer, TabNest ends normally, seen in one real restart. When they stay open in an Explorer process of their own, only a simulated restart has passed |
 
 TABN-13 and TABN-14 didn't happen in these 100 openings. Their causes are still unknown. The test
 windows ran in separate Explorer processes. The owner's own window did too when we looked.
