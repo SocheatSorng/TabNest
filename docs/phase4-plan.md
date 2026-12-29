@@ -112,6 +112,19 @@ Until now that only happened once, at the end.
   A closed window can't be asked for its folder, so a thread asks for it while the window is open: when it opens,
   when its title changes and just before it closes. Folders are kept in memory only, and come back one at a time,
   so that the tabs keep their order.
+- Second safety review on 2026-12-29, of everything added since the first: nothing critical or high, four medium and
+  four low findings, all fixed.
+  - Hidden tabs stayed below the screen if their window was maximized or minimized while it was dragged. The next
+    one shown took the whole group along. They now come back at once, and an active tab that is still below the
+    screen is brought back.
+  - A busy window could still carry out an old move after it was put back. Its place is now always set again.
+  - The × of a new window that hasn't said yet what it shows, such as Control Panel, closes only that window.
+  - A press on the × that was let go beside it counts for one second instead of three.
+  - Its test found one more: a hidden tab that was maximized before the group was minimized came back maximized,
+    behind a smaller window. It now gets its normal size.
+  - Smaller ones: the window animation is always switched on again after a crash, the emoji box closes if it
+    doesn't get the focus, folders closed during a pause are forgotten, and a test pins the verb that only folders
+    have.
 - Still open in task 8: the owner's install, day of use and uninstall.
 
 ## Design decisions

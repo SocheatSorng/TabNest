@@ -165,6 +165,12 @@ fn no_other_program_is_started() {
         uses("ShellExecuteExW(&"),
         ["crates/tabnest-win/src/launch.rs"]
     );
+    // Only folders have this verb, so a file that takes a folder's place just now can't run.
+    assert_eq!(uses("lpVerb"), ["crates/tabnest-win/src/launch.rs"]);
+    assert_eq!(
+        uses("lpVerb: w!(\"opennewwindow\")"),
+        ["crates/tabnest-win/src/launch.rs"]
+    );
     for word in ["ShellExecuteW", "ShellExecuteA", "CreateProcess", "WinExec"] {
         assert!(uses(word).is_empty(), "{word}");
     }

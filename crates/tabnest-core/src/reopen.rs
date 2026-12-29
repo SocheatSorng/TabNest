@@ -38,6 +38,11 @@ impl Reopen {
         }
     }
 
+    /// A window that isn't a tab has closed. Windows may use its number again.
+    pub fn forget(&mut self, window: WindowId) {
+        self.open.remove(&window);
+    }
+
     /// These tabs of one window are about to close together.
     pub fn close_together(&mut self, tabs: &[WindowId], now: Instant) {
         self.closed.push(Batch {
@@ -169,6 +174,14 @@ mod tests {
         reopen.close_together(&[WindowId(9)], now);
         reopen.closed(WindowId(9), now);
         assert_eq!(last(&mut reopen), [r"D:\2"]);
+    }
+
+    #[test]
+    fn a_window_closed_during_a_pause_is_forgotten() {
+        let mut reopen = with_tabs(1);
+        reopen.forget(WindowId(1));
+        reopen.closed(WindowId(1), Instant::now());
+        assert_eq!(reopen.take_last().len(), 0);
     }
 
     #[test]

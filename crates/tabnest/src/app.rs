@@ -8,7 +8,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
-use tabnest_core::cross::Cross;
+use tabnest_core::cross::{Cross, closing_too};
 use tabnest_core::emoji::Emoji;
 use tabnest_core::explorer::{Change, Location, Signal, Tracker, WindowId};
 use tabnest_core::group::{Closed, Group};
@@ -274,9 +274,12 @@ impl App<'_> {
         match signal {
             Signal::OnCross => {
                 self.cross.press(window, Instant::now());
-                // The last chance to ask where its tabs are.
-                self.places.refresh();
+                if self.home(window).is_some() {
+                    // The last chance to ask where its tabs are.
+                    self.places.refresh();
+                }
             }
+            Signal::BesideCross => self.cross.let_go_beside(window, Instant::now()),
             Signal::Focused => self.care.history.note("focused", window.0),
             _ => {}
         }
@@ -490,6 +493,8 @@ impl App<'_> {
     }
 
     fn handle(&mut self, window: WindowId, change: Change) -> io::Result<()> {
+        // Before anything about a closed window is forgotten.
+        let unknown: Vec<_> = self.opening.keys().copied().collect();
         match change {
             Change::Closed => {
                 self.care.history.note("closed", window.0);
@@ -501,11 +506,12 @@ impl App<'_> {
                     self.end_drag();
                 }
                 let Some(index) = self.bars.iter().position(|b| b.group.contains(window)) else {
+                    self.care.reopen.forget(window);
                     return self.care.session.forget(window);
                 };
                 if let Some(bar) = self.bars.get_mut(index) {
                     if self.cross.closed(window, now) {
-                        bar.close_others(&mut self.care, window);
+                        bar.close_others(&mut self.care, window, &unknown);
                     }
                     self.care.reopen.closed(window, now);
                     let closed = bar.group.close(window);
@@ -544,7 +550,7 @@ impl App<'_> {
                     && !titlebar::is_shown(old)
                     && self.cross.closed(old, Instant::now())
                 {
-                    bar.close_others(care, old);
+                    bar.close_others(care, old, &unknown);
                 }
                 if bar.closing.is_some() {
                     bar.group.activate(window);
@@ -1070,10 +1076,14 @@ impl Bar {
 
     /// Asks every tab but `clicked` to close, because the user clicked the window's own ×. A tab that
     /// doesn't close, because it asks something first, is shown again after `CLOSING`.
-    fn close_others(&mut self, care: &mut Care, clicked: WindowId) {
+    fn close_others(&mut self, care: &mut Care, clicked: WindowId, unknown: &[WindowId]) {
+        let others = closing_too(clicked, self.group.tabs(), unknown);
+        if others.is_empty() {
+            return;
+        }
         care.reopen
             .close_together(self.group.tabs(), Instant::now());
-        for other in self.group.tabs().iter().filter(|w| **w != clicked) {
+        for other in &others {
             if self.changed.is_some() {
                 // It may still wait below the screen, and must not stay there.
                 let _ = self.request_state(care, *other, clicked, tabs::place_behind);
@@ -1214,7 +1224,11 @@ impl Bar {
             if !matches!(now, State::Normal(_)) {
                 tabs::restore(&tab);
             }
-            place(&tab, &old_id);
+            match wanted {
+                // It has just closed, so nothing can line up with it any more.
+                State::Normal(area) if !tabs::still_exists(&old_id) => tabs::move_to(&tab, area),
+                _ => place(&tab, &old_id),
+            }
         }
         Some(wanted)
     }
@@ -1275,6 +1289,18 @@ impl Bar {
         };
         if self.is_arriving(active, state) {
             care.history.note("arriving", active.0);
+            return;
+        }
+        if let State::Normal(area) = state
+            && tabs::is_away(area)
+        {
+            // On its way back from below the screen. If it stays there, something went wrong.
+            if care.calm
+                && let Ok(tab) = care.session.before_moving(active)
+            {
+                care.history.note("brought back", active.0);
+                tabs::move_to(&tab, tabs::on_screen(area));
+            }
             return;
         }
         self.follow(care, active, state);
@@ -1351,7 +1377,8 @@ impl Bar {
                 return;
             }
         }
-        if self.changed.take().is_none() && same {
+        let were_away = self.changed.take().is_some();
+        if !were_away && same {
             return;
         }
         if state == State::Minimized {
@@ -1362,6 +1389,16 @@ impl Bar {
         };
         for other in self.group.others() {
             let now = titlebar::state(other);
+            if let Some(State::Normal(area)) = now
+                && !matches!(state, State::Normal(_))
+                && (were_away || tabs::is_away(area))
+                && let Some(home) = tabs::place(active)
+                && let Ok(tab) = care.session.before_moving(other)
+            {
+                // It would come back there when it is shown next, where nobody can see it.
+                let Area { left, top, .. } = home.area;
+                tabs::move_to(&tab, Area { left, top, ..area });
+            }
             if now == Some(state) || matches!(state, State::Maximized(_)) {
                 // A maximized window already covers everything behind it.
                 continue;
@@ -1390,7 +1427,7 @@ impl Bar {
         let bottom = titlebar::screen_bottom();
         for other in self.group.others() {
             if let Some(State::Normal(area)) = titlebar::state(other)
-                && area.top < bottom
+                && !tabs::is_away(area)
                 && let Ok(tab) = care.session.before_moving(other)
             {
                 let top = bottom + BELOW;

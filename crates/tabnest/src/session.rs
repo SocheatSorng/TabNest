@@ -132,7 +132,9 @@ impl Session {
     pub fn before_moving(&mut self, window: WindowId) -> io::Result<Identity> {
         let entry = self.record.find(window).ok_or(io::ErrorKind::NotFound)?;
         if entry.before.is_none() {
-            let place = tabs::place(window).ok_or(io::ErrorKind::NotFound)?;
+            let mut place = tabs::place(window).ok_or(io::ErrorKind::NotFound)?;
+            // An earlier repair may not have reached it yet. It must never be put back where nobody sees it.
+            place.area = tabs::on_screen(place.area);
             self.record.remember_place(window, place)?;
         }
         Ok(entry.identity)
@@ -297,6 +299,8 @@ fn repair_some(
         if !tabs::still_exists(window) {
             return false;
         }
+        // Off for a moment during a switch, which may be when TabNest crashed.
+        tabs::animate(window, true);
         if let Some(before) = entry.before {
             tabs::put_back(window, before);
         }

@@ -20,8 +20,8 @@ use tabnest_win::explorer::{ask_for_folder, is_explorer};
 use tabnest_win::launch;
 use tabnest_win::tabs;
 use tabnest_win::test_hooks::{
-    Button, Elsewhere, End, Shortcut, TitleButton, answer_emoji_box, click_strip,
-    click_title_button, drag, emoji_box, explorer_windows_on_taskbar, is_claimed,
+    Button, Elsewhere, End, Shortcut, TitleButton, alt_tab_to, answer_emoji_box, cancel_cross,
+    click_strip, click_title_button, drag, emoji_box, explorer_windows_on_taskbar, is_claimed,
     is_escape_claimed, kind, let_go, order, press_claimed, press_claimed_escape, resize,
     screen_colours, shift, shows_emoji, strip_of, strips_of, tab_order, tabs_in, window_at,
     windows_emoji_list,
@@ -549,6 +549,119 @@ fn control_panel_is_left_alone() {
     assert!(place != Some(group), "it stayed on top of the group");
     assert!(host.strip() == strip, "the strip changed");
     assert!(state(first.id) == Some(group), "the group moved");
+}
+
+/// It opens as a tab, because it takes Explorer a moment to say that it isn't a folder.
+#[test]
+fn closing_control_panel_at_once_closes_no_folder() {
+    let com = Com::start().unwrap();
+    let windows = [(); 2].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for window in &windows {
+        window.move_to(60, 60).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let data = DataFolder::new("panel-cross").unwrap();
+    let host = Host::start(&data, &ids);
+    soon("grouped", || host.has_tabs(2) && host.strip_is_on(ids[0]));
+    let strip = host.strip_id().unwrap().0;
+
+    let watcher = Watcher::start().unwrap();
+    let mut opener = Command::new("explorer.exe")
+        .arg("shell:ControlPanelFolder")
+        .spawn()
+        .unwrap();
+    std::thread::spawn(move || opener.wait());
+    let panel = wait_for(|| {
+        let heard = watcher.wait(Duration::from_millis(1));
+        let mut new = heard.into_iter().filter(|(_, s)| *s == Signal::Shown);
+        new.find(|(w, _)| is_explorer(*w)).map(|(w, _)| w)
+    })
+    .unwrap();
+    // Long enough to have become a tab, and too short to have been sent back.
+    std::thread::sleep(Duration::from_millis(40));
+    click_title_button(strip, panel, TitleButton::Close).unwrap();
+    soon("Control Panel closed", || !is_explorer(panel));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(ids.iter().all(|w| is_explorer(*w)), "a folder closed too");
+    soon("the folders are tabs", || {
+        host.has_tabs(2) && ids.iter().any(|w| host.strip_shows(*w))
+    });
+}
+
+/// Press the ×, change your mind and let go beside it. Then Alt+F4 closes only one tab, as always.
+#[test]
+fn a_cancelled_click_on_the_cross_closes_nothing() {
+    let com = Com::start().unwrap();
+    let windows = [(); 3].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for window in &windows {
+        window.move_to(60, 60).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let data = DataFolder::new("cancel").unwrap();
+    let host = Host::start(&data, &ids);
+    soon("grouped", || host.has_tabs(3) && host.strip_is_on(ids[0]));
+    cancel_cross(host.strip_id().unwrap().0, ids[0]).unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    windows[0].close().unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(ids[1..].iter().all(|w| is_explorer(*w)), "more closed");
+    soon("two tabs are left", || host.has_tabs(2));
+}
+
+/// Hidden tabs wait below the screen while their window is dragged. Dragged to the top edge, or minimized
+/// right after, they stayed there, and the next one shown took the whole group along.
+#[test]
+fn no_tab_stays_below_the_screen_after_a_drag() {
+    let com = Com::start().unwrap();
+    let windows = [(); 3].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for window in &windows {
+        window.move_to(60, 60).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("below").unwrap();
+    let host = Host::start(&data, &ids);
+    soon("grouped", || host.has_tabs(3) && host.strip_is_on(ids[0]));
+
+    let is_away = |w: WindowId| tabs::place(w).is_some_and(|p| tabs::is_away(p.area));
+    let mut x = 300;
+    let mut drag = |active: WindowId| {
+        soon("the hidden tabs are away", || {
+            x = if x == 300 { 320 } else { 300 };
+            shift(active, x, 100).unwrap();
+            ids.iter().all(|w| *w == active || is_away(*w))
+        });
+    };
+    let is_minimized = |w: WindowId| state(w) == Some(State::Minimized);
+    let choose = |next: WindowId, name: &str| {
+        // After this TabNest no longer thinks that Windows chose it.
+        std::thread::sleep(Duration::from_millis(900));
+        assert!((0..3).any(|_| shortcut.press()));
+        alt_tab_to(next);
+        soon(name, || in_front(next) && host.strip_shows(next));
+        soon("all lined up on the screen", || {
+            ids.iter().all(|w| !is_away(*w) && state(*w) == state(next))
+        });
+    };
+
+    drag(ids[0]);
+    tabs::maximize(&windows[0].identity().unwrap());
+    soon("maximized", || {
+        matches!(state(ids[0]), Some(State::Maximized(_))) && host.strip_is_on(ids[0])
+    });
+    soon("none is left below", || ids.iter().all(|w| !is_away(*w)));
+    tabs::minimize(&windows[0].identity().unwrap());
+    soon("minimized", || ids.iter().all(|w| is_minimized(*w)));
+    choose(ids[1], "the second shows");
+
+    drag(ids[1]);
+    tabs::minimize(&windows[1].identity().unwrap());
+    soon("minimized again", || ids.iter().all(|w| is_minimized(*w)));
+    assert!(ids.iter().all(|w| !is_away(*w)), "one is still below");
+    choose(ids[2], "the third shows");
 }
 
 #[test]

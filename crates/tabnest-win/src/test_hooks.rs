@@ -640,6 +640,24 @@ pub fn click_title_button(strip: WindowId, window: WindowId, button: TitleButton
     let room = crate::titlebar::room_at(x, y).filter(|_| button == TitleButton::CloseInCorner);
     let (x, y) = room.map_or((x, y), |r| (r.left + r.width - 1, r.top));
     let point = LPARAM(isize::try_from((y << 16) | (x & 0xFFFF)).unwrap_or(0));
+    point_at(strip, point);
+    for event in [EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTUREEND] {
+        // SAFETY: only announces something about a plain window number.
+        unsafe { NotifyWinEvent(event, handle(window), OBJID_WINDOW.0, 0) };
+    }
+    let command = WPARAM(usize::try_from(command).unwrap_or(0));
+    // SAFETY: the message carries only a command and a point.
+    unsafe { PostMessageW(Some(handle(window)), WM_SYSCOMMAND, command, point) }
+}
+
+/// Does what choosing a window in Alt+Tab does, also if it is minimized.
+pub fn alt_tab_to(window: WindowId) {
+    // SAFETY: takes a plain window number.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::SwitchToThisWindow(handle(window), true) };
+}
+
+/// Tells a strip where the mouse pointer is supposed to be.
+fn point_at(strip: WindowId, point: LPARAM) {
     // SAFETY: the message carries only a point.
     unsafe {
         SendMessageTimeoutW(
@@ -652,13 +670,30 @@ pub fn click_title_button(strip: WindowId, window: WindowId, button: TitleButton
             None,
         )
     };
-    for event in [EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTUREEND] {
+}
+
+/// What a strip hears if the user presses a window's own ×, moves off it and lets go, which does nothing.
+///
+/// # Errors
+/// If the window is gone.
+pub fn cancel_cross(strip: WindowId, window: WindowId) -> Result<()> {
+    let buttons = crate::titlebar::buttons(window).ok_or_else(Error::from_thread)?;
+    let x = buttons.left + buttons.width - buttons.width / 6;
+    let y = buttons.top + buttons.height / 2;
+    for (y, event) in [
+        (y, EVENT_SYSTEM_CAPTURESTART),
+        (y + 200, EVENT_SYSTEM_CAPTUREEND),
+    ] {
+        point_at(
+            strip,
+            LPARAM(isize::try_from((y << 16) | (x & 0xFFFF)).unwrap_or(0)),
+        );
         // SAFETY: only announces something about a plain window number.
         unsafe { NotifyWinEvent(event, handle(window), OBJID_WINDOW.0, 0) };
+        // The strip looks at the pointer when it hears about this.
+        std::thread::sleep(Duration::from_millis(100));
     }
-    let command = WPARAM(usize::try_from(command).unwrap_or(0));
-    // SAFETY: the message carries only a command and a point.
-    unsafe { PostMessageW(Some(handle(window)), WM_SYSCOMMAND, command, point) }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

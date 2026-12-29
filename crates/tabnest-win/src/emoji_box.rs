@@ -2,13 +2,14 @@
 //! one of them that takes the focus, because the user types in it.
 
 use crate::theme::{self, Colour, Palette};
-use crate::titlebar::room_at;
+use crate::titlebar::{in_front, room_at};
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::sync::Once;
 use tabnest_core::emoji::Emoji;
+use tabnest_core::explorer::WindowId;
 use tabnest_core::layout::{Area, fit, scaled};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{E_ACCESSDENIED, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
     DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, HBRUSH, HDC, HFONT, InvalidateRect,
@@ -85,7 +86,7 @@ impl EmojiBox {
     /// was open before.
     ///
     /// # Errors
-    /// If Windows can't create it.
+    /// If Windows can't create it, or doesn't give it the focus.
     pub fn open(x: i32, y: i32, dpi: i32, now: Option<&Emoji>) -> Result<Self> {
         static CLASS_MADE: Once = Once::new();
         // SAFETY: asks for this program's own handle.
@@ -170,10 +171,13 @@ impl EmojiBox {
         let flags = SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE;
         // SAFETY: only plain values are passed.
         unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }?;
-        // Allowed, because the user has just chosen this in our menu. If Windows refuses all the same, a
-        // click on the box gives it the focus.
+        // Allowed, because the user has just chosen this in our menu.
         // SAFETY: our own live window.
         let _ = unsafe { SetForegroundWindow(window) };
+        if in_front() != WindowId(window.0 as isize) {
+            // The user is somewhere else already. Without the focus it would never hear that, and stay on top.
+            return Err(E_ACCESSDENIED.into());
+        }
         this.start_typing();
         Ok(this)
     }

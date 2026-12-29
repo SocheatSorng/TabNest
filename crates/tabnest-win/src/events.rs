@@ -3,7 +3,7 @@
 //! Windows queues these events and delivers them to our own thread, so nothing of ours runs
 //! inside another program.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::time::Duration;
 use tabnest_core::explorer::{Signal, WindowId};
@@ -19,6 +19,8 @@ use windows::core::{Error, Result};
 
 thread_local! {
     static HEARD: RefCell<Vec<(WindowId, Signal)>> = const { RefCell::new(Vec::new()) };
+    /// The window whose × the mouse button went down on, until it is let go.
+    static PRESSED: Cell<Option<WindowId>> = const { Cell::new(None) };
 }
 
 /// Listens while it exists. Belongs to the thread that started it.
@@ -106,10 +108,15 @@ extern "system" fn on_event(
         EVENT_SYSTEM_FOREGROUND => Signal::Focused,
         // A title bar button holds on to the mouse until it is let go. Asked now, because the pointer
         // moves on, and forgotten unless it is on a ×.
-        EVENT_SYSTEM_CAPTURESTART | EVENT_SYSTEM_CAPTUREEND
-            if crate::titlebar::pointer_is_on_cross(id) =>
-        {
-            Signal::OnCross
+        EVENT_SYSTEM_CAPTURESTART | EVENT_SYSTEM_CAPTUREEND => {
+            let on_cross = crate::titlebar::pointer_is_on_cross(id);
+            let goes_down = event == EVENT_SYSTEM_CAPTURESTART;
+            let was_down = PRESSED.replace((on_cross && goes_down).then_some(id)) == Some(id);
+            match (on_cross, was_down) {
+                (true, _) => Signal::OnCross,
+                (false, true) => Signal::BesideCross,
+                (false, false) => return,
+            }
         }
         _ => return,
     };

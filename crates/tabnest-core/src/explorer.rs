@@ -57,6 +57,8 @@ pub enum Signal {
     Focused,
     /// The mouse button went down or up on its ×.
     OnCross,
+    /// It went down on its ×, and up somewhere else.
+    BesideCross,
 }
 
 /// What it means for an Explorer window.

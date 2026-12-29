@@ -1,9 +1,10 @@
 //! Recognises Explorer's windows, and lines them up as tabs.
 
 use crate::explorer::{handle, is_explorer};
+use crate::titlebar;
 use std::time::Duration;
 use tabnest_core::explorer::WindowId;
-use tabnest_core::layout::{Area, Place, Shown};
+use tabnest_core::layout::{self, Area, Place, Shown};
 use tabnest_core::recovery::Identity;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
@@ -180,16 +181,37 @@ pub fn place(window: WindowId) -> Option<Place> {
     })
 }
 
+/// Whether nothing of a window here can be seen, because it lies below every display. Hidden tabs wait
+/// there while their window is dragged.
+#[must_use]
+pub fn is_away(area: Area) -> bool {
+    area.top >= titlebar::screen_bottom()
+}
+
+/// The same area, moved to the nearest display if it is away.
+#[must_use]
+pub fn on_screen(area: Area) -> Area {
+    let room = is_away(area)
+        .then(|| titlebar::room_at(area.left, area.top))
+        .flatten();
+    room.map_or(area, |room| layout::fit(area, room))
+}
+
 /// Puts a window back where `place` found it, without waiting for Explorer.
 pub fn put_back(recorded: &Identity, to: Place) {
-    // In case TabNest crashed in the middle of a switch.
-    animate(recorded, true);
-    if !still_exists(recorded) || place(recorded.window) == Some(to) {
+    if !still_exists(recorded) {
         return;
     }
+    let is_there = place(recorded.window) == Some(to);
     if to.shown == Shown::Normal {
-        restore(recorded);
+        if !is_there {
+            restore(recorded);
+        }
+        // Also if it is there: a busy window may still have to carry out an earlier move, which comes first.
         move_to(recorded, to.area);
+        return;
+    }
+    if is_there {
         return;
     }
     set_placement(recorded, to.area, how_to(to.shown));
@@ -302,7 +324,22 @@ pub fn maximize_like(new: &Identity, old: &Identity) {
 
 /// Back to its normal size, from minimized or maximized.
 pub fn restore(recorded: &Identity) {
-    show_as(recorded, SW_SHOWNOACTIVATE);
+    if still_exists(recorded) {
+        back_to_normal(recorded);
+    }
+}
+
+fn back_to_normal(recorded: &Identity) {
+    match place(recorded.window) {
+        // One that was maximized before it was minimized would only become maximized again.
+        Some(now) if now.shown == Shown::Minimized => {
+            set_placement(recorded, now.area, SW_SHOWNOACTIVATE);
+        }
+        _ => {
+            // SAFETY: only plain values are passed.
+            let _ = unsafe { ShowWindowAsync(handle(recorded.window), SW_SHOWNOACTIVATE) };
+        }
+    }
 }
 
 /// Asks a window to close, like clicking its own ×. It may still ask the user something first.
@@ -351,12 +388,152 @@ pub fn focus(recorded: &Identity) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::COLORREF;
 
     #[test]
     fn a_process_has_one_steady_start_time() {
         let me = std::process::id();
         assert!(process_start(me).unwrap() > 0);
         assert_eq!(process_start(me), process_start(me));
+    }
+
+    /// Explorer can be busy for a while, and carries out our moves later. This window stands in for one of
+    /// its windows. It is ours, and never shown.
+    #[test]
+    fn a_busy_window_comes_back_although_it_has_not_left_yet() {
+        use std::sync::mpsc;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW,
+            RegisterClassW, WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        };
+        use windows::core::w;
+
+        extern "system" fn plain(
+            window: HWND,
+            message: u32,
+            w: WPARAM,
+            l: LPARAM,
+        ) -> windows::Win32::Foundation::LRESULT {
+            // SAFETY: passes on exactly what Windows gave us.
+            unsafe { DefWindowProcW(window, message, w, l) }
+        }
+
+        let (send, made) = mpsc::channel();
+        let (wake, asleep) = mpsc::channel::<()>();
+        let busy = std::thread::spawn(move || {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(plain),
+                lpszClassName: w!("CabinetWClass"),
+                ..Default::default()
+            };
+            // SAFETY: `class` is live, and its function lives as long as the program.
+            unsafe { RegisterClassW(&raw const class) };
+            // SAFETY: fixed text and plain values.
+            let window = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    w!("CabinetWClass"),
+                    None,
+                    WS_OVERLAPPEDWINDOW,
+                    50,
+                    60,
+                    400,
+                    300,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap();
+            send.send(WindowId(window.0 as isize)).unwrap();
+            asleep.recv().unwrap();
+            let mut message = MSG::default();
+            // SAFETY: `message` is live and writable.
+            while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {}
+            let ended = place(WindowId(window.0 as isize));
+            // SAFETY: our own window, destroyed once on its own thread.
+            unsafe { DestroyWindow(window) }.unwrap();
+            ended
+        });
+        let window = made.recv().unwrap();
+        let recorded = identity(window).unwrap();
+        let old = place(window).unwrap();
+        let top = titlebar::screen_bottom() + 100;
+        move_to(&recorded, Area { top, ..old.area });
+        assert_eq!(place(window), Some(old), "it isn't busy");
+        put_back(&recorded, old);
+        wake.send(()).unwrap();
+        assert_eq!(busy.join().unwrap(), Some(old));
+    }
+
+    /// Windows itself makes it maximized again. The window is our own, and can't be seen.
+    #[test]
+    fn a_window_minimized_while_maximized_gets_its_normal_size() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, DispatchMessageW, LWA_ALPHA, MSG, PM_REMOVE,
+            PeekMessageW, SetLayeredWindowAttributes, ShowWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW,
+        };
+        use windows::core::w;
+
+        let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        // SAFETY: fixed text and plain values.
+        let window = unsafe {
+            CreateWindowExW(
+                style,
+                w!("STATIC"),
+                None,
+                WS_OVERLAPPEDWINDOW,
+                50,
+                60,
+                400,
+                300,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        // SAFETY: our own live window and plain values.
+        unsafe { SetLayeredWindowAttributes(window, COLORREF(0), 0, LWA_ALPHA) }.unwrap();
+        let own = Identity {
+            window: WindowId(window.0 as isize),
+            process: 0,
+            started: 0,
+        };
+        let old = place(own.window).unwrap();
+        for how in [SW_SHOWNOACTIVATE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE] {
+            // SAFETY: our own live window.
+            let _ = unsafe { ShowWindow(window, how) };
+        }
+        assert_eq!(place(own.window).unwrap().shown, Shown::Minimized);
+        back_to_normal(&own);
+        let mut message = MSG::default();
+        // SAFETY: `message` is live and writable.
+        while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            // SAFETY: `message` was just filled in.
+            unsafe { DispatchMessageW(&raw const message) };
+        }
+        let now = place(own.window);
+        // SAFETY: our own window, destroyed once on its own thread.
+        unsafe { DestroyWindow(window) }.unwrap();
+        assert_eq!(now, Some(old));
+    }
+
+    #[test]
+    fn only_what_lies_below_every_display_is_away() {
+        let area = |top| Area {
+            left: 10,
+            top,
+            width: 300,
+            height: 200,
+        };
+        let bottom = titlebar::screen_bottom();
+        assert_eq!(on_screen(area(20)), area(20));
+        assert_eq!(on_screen(area(bottom - 1)), area(bottom - 1));
+        assert!(!is_away(on_screen(area(bottom + 100))));
     }
 
     #[test]
