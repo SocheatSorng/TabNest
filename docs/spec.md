@@ -123,7 +123,7 @@ pub fn close(&mut self, tab: TabId) -> Option<TabId> {
 | 1. Proof (built 2026-12-29) | Rough strip on real Explorer windows, guard process, measurements | The phase 1 gate below passes |
 | 2. Tabs (built 2026-12-29) | **+**, close, switch, shortcuts, opened folders become tabs | A day of use with one Explorer window |
 | 3. Polish (built 2026-12-29, day of use still to come) | Final look, drag to reorder and drag out, light/dark, scaling, two monitors | UI pass clean on both of the owner's displays |
-| 4. Daily use | Tray icon, pause, settings, start with Windows, installer | Install, use and uninstall leave nothing behind |
+| 4. Daily use (built 2026-12-29, update and uninstall still to be tried) | Tray icon, pause, settings, start with Windows, installer | Install, use and uninstall leave nothing behind |
 | 5. Release | Security review, README, recovery guide, public GitHub repo, 1.0.0 | Every workflow green, then the owner publishes |
 
 ### Phase 1 gate
