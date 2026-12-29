@@ -8,6 +8,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use tabnest_core::cross::Cross;
 use tabnest_core::emoji::Emoji;
 use tabnest_core::explorer::{Change, Signal, Tracker, WindowId};
 use tabnest_core::group::{Closed, Group};
@@ -37,6 +38,9 @@ const MINIMIZING: Duration = Duration::from_millis(500);
 const OPENING: Duration = Duration::from_secs(3);
 /// How long a new tab may take to reach the group before the group goes to it instead.
 const ARRIVING: Duration = Duration::from_secs(1);
+/// How long the other tabs get to close after a click on the window's own ×. What is still open then is
+/// shown again.
+const CLOSING: Duration = Duration::from_secs(1);
 /// How long to keep an eye on a tab that has just moved out.
 const SETTLING: Duration = Duration::from_secs(1);
 /// How often to look for that answer. Only used while a window is opening or has just moved out.
@@ -85,6 +89,7 @@ pub fn run(setup: &Setup, history: &mut History) -> io::Result<()> {
             emoji: HashMap::new(),
         },
         asking: None,
+        cross: Cross::default(),
         bars: vec![Bar::new(Group::default())?],
         opening: HashMap::new(),
         moved: None,
@@ -111,9 +116,7 @@ pub fn run(setup: &Setup, history: &mut History) -> io::Result<()> {
             app.claim_shortcuts();
         }
         for (window, signal) in heard {
-            if signal == Signal::Focused {
-                app.care.history.note("focused", window.0);
-            }
+            app.note(window, signal);
             // Any program getting the focus can change what a strip should lie in front of.
             stale |= signal == Signal::Focused;
             if let Some(change) = tracker.handle(window, signal, || is_explorer(window)) {
@@ -207,6 +210,11 @@ impl Care<'_> {
         }
     }
 
+    /// Asks a tab to close, because the user asked for that. Returns false if it is gone already.
+    fn ask_to_close(&self, window: WindowId) -> bool {
+        self.session.find(window).is_some_and(|i| tabs::close(&i))
+    }
+
     fn focus(&self, window: WindowId) {
         if titlebar::state(window) == Some(State::Minimized) {
             return;
@@ -229,6 +237,8 @@ struct App<'a> {
     drag: Option<(WindowId, Option<Ghost>)>,
     /// The box that asks for a tab's emoji, while it is open.
     asking: Option<(WindowId, EmojiBox)>,
+    /// Which window's own × was pressed last.
+    cross: Cross,
     /// When a new tab was last asked for, until its window opens.
     wanted: Option<Instant>,
     /// Every folder is a normal window, and stays one.
@@ -239,6 +249,14 @@ struct App<'a> {
 }
 
 impl App<'_> {
+    fn note(&mut self, window: WindowId, signal: Signal) {
+        match signal {
+            Signal::OnCross => self.cross.press(window, Instant::now()),
+            Signal::Focused => self.care.history.note("focused", window.0),
+            _ => {}
+        }
+    }
+
     /// Whether hidden tabs still have to line up after a move or resize.
     fn is_changing(&self) -> bool {
         self.bars.iter().any(|bar| bar.changed.is_some())
@@ -414,7 +432,15 @@ impl App<'_> {
                     return self.care.session.forget(window);
                 };
                 if let Some(bar) = self.bars.get_mut(index) {
+                    if self.cross.closed(window, Instant::now()) {
+                        bar.close_others(&mut self.care, window);
+                    }
                     let closed = bar.group.close(window);
+                    if bar.closing.is_some() {
+                        self.care.session.forget(window)?;
+                        self.tidy();
+                        return Ok(());
+                    }
                     if let Closed::Next(next) = closed {
                         // Still known here, so the next tab can take over how it was shown.
                         bar.match_state(&mut self.care, next, window, tabs::place_behind);
@@ -438,6 +464,17 @@ impl App<'_> {
                 };
                 if window != old && bar.is_minimizing(care, old) {
                     // Windows chose this tab, not the user. The whole group goes down.
+                    return Ok(());
+                }
+                // A closing window is hidden first, and Windows then gives the focus to the next one.
+                if window != old
+                    && !titlebar::is_shown(old)
+                    && self.cross.closed(old, Instant::now())
+                {
+                    bar.close_others(care, old);
+                }
+                if bar.closing.is_some() {
+                    bar.group.activate(window);
                     return Ok(());
                 }
                 let window = bar.next_after(care, old, window);
@@ -476,8 +513,9 @@ impl App<'_> {
                 {
                     bar.switch_to(care, next);
                 }
+                self.cross.forget(window);
                 // It stays a tab until it has really closed, because it may ask something first.
-                let asked = care.session.find(window).is_some_and(|i| tabs::close(&i));
+                let asked = care.ask_to_close(window);
                 let event = if asked {
                     "asked to close"
                 } else {
@@ -821,6 +859,7 @@ impl App<'_> {
             return;
         }
         care.history.note("opened", window.0);
+        bar.closing = None;
         let old = bar.group.active();
         self.opening.insert(window, old);
         bar.group.open(window);
@@ -889,6 +928,8 @@ struct Bar {
     changed: Option<Instant>,
     /// When the group was last minimized.
     minimized: Option<Instant>,
+    /// When the window's own × was clicked, while the other tabs are closing too.
+    closing: Option<Instant>,
     arriving: Option<Arriving>,
 }
 
@@ -918,6 +959,7 @@ impl Bar {
             followed: None,
             changed: None,
             minimized: None,
+            closing: None,
             arriving: None,
         })
     }
@@ -944,6 +986,34 @@ impl Bar {
             }
             _ => chosen,
         }
+    }
+
+    /// Asks every tab but `clicked` to close, because the user clicked the window's own ×. A tab that
+    /// doesn't close, because it asks something first, is shown again after `CLOSING`.
+    fn close_others(&mut self, care: &mut Care, clicked: WindowId) {
+        for other in self.group.tabs().iter().filter(|w| **w != clicked) {
+            if self.changed.is_some() {
+                // It may still wait below the screen, and must not stay there.
+                let _ = self.request_state(care, *other, clicked, tabs::place_behind);
+            }
+            if care.ask_to_close(*other) {
+                care.history.note("asked to close too", other.0);
+                self.closing = Some(Instant::now());
+            }
+        }
+    }
+
+    /// Whether the other tabs are still closing. Nothing is shown or lined up then.
+    fn is_closing(&mut self, care: &mut Care) -> bool {
+        let Some(since) = self.closing else {
+            return false;
+        };
+        if self.group.active().is_some() && since.elapsed() < CLOSING {
+            self.hide_strip(care, "closing");
+            return true;
+        }
+        self.closing = None;
+        false
     }
 
     /// Whether the active tab is still on its way to the group. Until it is there, nothing may line
@@ -1079,6 +1149,13 @@ impl Bar {
     }
 
     fn update(&mut self, care: &mut Care) {
+        if self.closing.is_some() {
+            if !self.is_closing(care) {
+                // Whatever is still open needs its taskbar button.
+                self.settle(care);
+            }
+            return;
+        }
         let Some(active) = self.group.active() else {
             self.followed = None;
             self.changed = None;

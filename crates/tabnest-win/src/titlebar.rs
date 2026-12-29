@@ -15,10 +15,10 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
-    GetWindowRect, GetWindowTextW, HTCAPTION, IsIconic, IsWindowVisible, IsZoomed,
-    SM_CYVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NCHITTEST,
-    WindowFromPoint,
+    EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindowRect, GetWindowTextW, HTCAPTION, IsIconic, IsWindowVisible,
+    IsZoomed, SM_CYVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    WM_NCHITTEST, WindowFromPoint,
 };
 use windows::core::BOOL;
 
@@ -71,6 +71,47 @@ pub fn window_at(x: i32, y: i32) -> WindowId {
     let window = unsafe { WindowFromPoint(POINT { x, y }) };
     // SAFETY: takes a plain window number, and returns no window for no window.
     WindowId(unsafe { GetAncestor(window, GA_ROOT) }.0 as isize)
+}
+
+/// Where a desktop test says the mouse pointer is, so that it never has to move the real one.
+#[cfg(feature = "test-hooks")]
+pub(crate) static PRETENDED: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+
+fn pointer() -> Option<(i32, i32)> {
+    #[cfg(feature = "test-hooks")]
+    if let Ok(Some(point)) = PRETENDED.lock().map(|point| *point) {
+        return Some(point);
+    }
+    let mut point = POINT::default();
+    // SAFETY: `point` is a live out-pointer.
+    unsafe { GetCursorPos(&raw mut point) }.ok()?;
+    Some((point.x, point.y))
+}
+
+/// Whether the mouse pointer is on this window's own ×. Asks Windows, not the window.
+#[must_use]
+pub fn pointer_is_on_cross(window: WindowId) -> bool {
+    let (Some((x, y)), Some(buttons)) = (pointer(), buttons(window)) else {
+        return false;
+    };
+    let edge = match state(window) {
+        Some(State::Maximized(area)) => area.left + area.width,
+        _ => buttons.left + buttons.width,
+    };
+    layout::is_on_cross(buttons, edge, x, y)
+}
+
+/// Where a window's three title bar buttons are on the screen.
+pub(crate) fn buttons(window: WindowId) -> Option<Area> {
+    let mut rect = RECT::default();
+    // SAFETY: `rect` is a live out-pointer.
+    unsafe { GetWindowRect(handle(window), &raw mut rect) }.ok()?;
+    let buttons = area(bounds(window, DWMWA_CAPTION_BUTTON_BOUNDS)?);
+    Some(Area {
+        left: rect.left + buttons.left,
+        top: rect.top + buttons.top,
+        ..buttons
+    })
 }
 
 /// The part of the display at a point, or of the nearest one, that the taskbar leaves free.

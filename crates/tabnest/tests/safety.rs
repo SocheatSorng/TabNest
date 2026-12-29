@@ -93,6 +93,11 @@ fn program_is_built_without_test_hooks() {
 #[test]
 fn windows_are_closed_from_one_place_only() {
     assert_eq!(uses("tabs::close("), ["crates/tabnest/src/app.rs"]);
+    // For a tab the user closed, and for the others after a click on the window's own ×.
+    assert_eq!(uses(".ask_to_close("), ["crates/tabnest/src/app.rs"; 2]);
+    assert_eq!(uses(".close_others("), ["crates/tabnest/src/app.rs"; 2]);
+    let app = read("crates/tabnest/src/app.rs");
+    assert_eq!(app.matches("self.cross.closed(").count(), 2);
     assert_eq!(uses("WM_CLOSE, WPARAM"), ["crates/tabnest-win/src/tabs.rs"]);
     for word in [
         "SC_CLOSE",

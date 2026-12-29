@@ -11,9 +11,9 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
-    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, MSG,
-    MsgWaitForMultipleObjects, OBJID_WINDOW, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_CAPTURESTART,
+    EVENT_SYSTEM_FOREGROUND, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW, PM_REMOVE, PeekMessageW,
+    QS_ALLINPUT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 use windows::core::{Error, Result};
 
@@ -37,6 +37,7 @@ impl Watcher {
         };
         for (first, last) in [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTUREEND),
             (EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW),
             (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE),
         ] {
@@ -96,15 +97,23 @@ extern "system" fn on_event(
     if object != OBJID_WINDOW.0 || child != CHILDID_SELF.cast_signed() || window.is_invalid() {
         return;
     }
+    let id = WindowId(window.0 as isize);
     let signal = match event {
         EVENT_OBJECT_SHOW => Signal::Shown,
         EVENT_OBJECT_DESTROY => Signal::Destroyed,
         EVENT_OBJECT_LOCATIONCHANGE => Signal::Moved,
         EVENT_OBJECT_NAMECHANGE => Signal::Renamed,
         EVENT_SYSTEM_FOREGROUND => Signal::Focused,
+        // A title bar button holds on to the mouse until it is let go. Asked now, because the pointer
+        // moves on, and forgotten unless it is on a ×.
+        EVENT_SYSTEM_CAPTURESTART | EVENT_SYSTEM_CAPTUREEND
+            if crate::titlebar::pointer_is_on_cross(id) =>
+        {
+            Signal::OnCross
+        }
         _ => return,
     };
-    HEARD.with_borrow_mut(|heard| heard.push((WindowId(window.0 as isize), signal)));
+    HEARD.with_borrow_mut(|heard| heard.push((id, signal)));
 }
 
 #[cfg(test)]

@@ -96,6 +96,10 @@ Until now that only happened once, at the end.
 - Emoji tabs were added at the owner's wish, see the [intent](intent/emoji-tabs.md). The × of an emoji tab only
   shows while it is active, so it ignores a click that comes within a double-click's time. The text box is the only
   window of TabNest's that takes the focus.
+- The window's own × closes all its tabs, at the owner's wish. Without a mouse hook, TabNest hears that a title
+  bar button holds on to the mouse, and checks that the pointer is on the ×. The other tabs are asked to close
+  only once that window is really closing. One that asks something first becomes a normal tab again after a
+  second. The × of a tab, Ctrl+W, Alt+F4 and the taskbar still close one tab.
 - Still open in task 8: the owner's install, day of use and uninstall.
 
 ## Design decisions

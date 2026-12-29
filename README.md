@@ -48,7 +48,8 @@ administrator rights.
 | To | Do this |
 |---|---|
 | Open a tab | **+** or Ctrl+T, or open any folder |
-| Close a tab | **×**, a middle-click or Ctrl+W |
+| Close a tab | The **×** on the tab, a middle-click or Ctrl+W |
+| Close the window with all its tabs | The window's own **×**, at the top right |
 | Switch tabs | A click, Ctrl+Tab, Ctrl+Shift+Tab, or Ctrl+1 to Ctrl+8. Ctrl+9 is the last tab |
 | Change the order | Drag a tab. A blue line shows where it lands, and Esc cancels |
 | See two folders side by side | Drag a tab out of the strip, or right-click it, then **Move to its own window** |

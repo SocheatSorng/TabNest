@@ -46,6 +46,8 @@ pub enum Signal {
     Renamed,
     /// Got the focus.
     Focused,
+    /// The mouse button went down or up on its ×.
+    OnCross,
 }
 
 /// What it means for an Explorer window.

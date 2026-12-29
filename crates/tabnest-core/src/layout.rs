@@ -250,6 +250,15 @@ pub fn gaps(strip_height: i32, dpi: i32) -> Gaps {
     }
 }
 
+/// Whether a point is on a window's own ×, the last of its three buttons. `buttons` is around all three.
+/// `edge` is where a click no longer reaches it: a bit further right in a maximized window.
+#[must_use]
+pub fn is_on_cross(buttons: Area, edge: i32, x: i32, y: i32) -> bool {
+    let right = buttons.left + buttons.width;
+    (right - buttons.width / 3..edge.max(right)).contains(&x)
+        && (buttons.top..buttons.top + buttons.height).contains(&y)
+}
+
 /// Whether a tab has room for a margin around its name.
 #[must_use]
 pub fn is_roomy(tab_width: i32, dpi: i32) -> bool {
@@ -503,6 +512,31 @@ mod tests {
             let spot = spot_at(x, width, &named_tabs(20), 4, 96);
             assert!(!matches!(spot, Some(Spot::Cross(_))), "{x}");
         }
+    }
+
+    #[test]
+    fn only_the_last_button_is_the_cross() {
+        let buttons = Area {
+            left: 1000,
+            top: 0,
+            width: 139,
+            height: 30,
+        };
+        // Minimize, restore, the edge between that and the ×, the ×, the corner, below, beside.
+        for (x, y, on) in [
+            (1020, 10, false),
+            (1070, 10, false),
+            (1092, 10, false),
+            (1093, 10, true),
+            (1138, 0, true),
+            (1120, 30, false),
+            (1139, 10, false),
+        ] {
+            assert_eq!(is_on_cross(buttons, 1139, x, y), on, "{x}, {y}");
+        }
+        // Maximized, Windows says it ends one pixel before the display does.
+        assert!(is_on_cross(buttons, 1148, 1139, 0));
+        assert!(!is_on_cross(buttons, 1148, 1070, 0));
     }
 
     /// A maximized window's title bar is so low that the tabs looked cut off at the top.

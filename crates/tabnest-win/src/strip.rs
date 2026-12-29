@@ -49,6 +49,10 @@ pub(crate) const COUNT_TABS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_A
 #[cfg(feature = "test-hooks")]
 pub(crate) const ABOUT_EMOJI: usize = 1000;
 
+/// With the same message: where the mouse pointer is supposed to be.
+#[cfg(feature = "test-hooks")]
+pub(crate) const PRETEND_POINTER: usize = usize::MAX;
+
 /// In a mouse message: the left button is down.
 pub(crate) const LEFT_HELD: usize = 1;
 
@@ -596,6 +600,14 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
                 let ask = shared.tab_at(l).map(|tab| Ask::Menu(tab, x, y));
                 shared.asks.extend(ask);
             });
+        }
+        #[cfg(feature = "test-hooks")]
+        COUNT_TABS if w.0 == PRETEND_POINTER => {
+            if let Ok(mut point) = crate::titlebar::PRETENDED.lock() {
+                *point = i32::try_from(l.0 & 0xFFFF)
+                    .ok()
+                    .zip(i32::try_from(l.0 >> 16).ok());
+            }
         }
         #[cfg(feature = "test-hooks")]
         COUNT_TABS => {

@@ -20,10 +20,11 @@ use tabnest_win::explorer::{ask_if_folder, is_explorer};
 use tabnest_win::launch;
 use tabnest_win::tabs;
 use tabnest_win::test_hooks::{
-    Button, Elsewhere, End, Shortcut, answer_emoji_box, click_strip, drag, emoji_box,
-    explorer_windows_on_taskbar, is_claimed, is_escape_claimed, kind, let_go, order, press_claimed,
-    press_claimed_escape, resize, screen_colours, shift, shows_emoji, strip_of, strips_of,
-    tab_order, tabs_in, window_at, windows_emoji_list,
+    Button, Elsewhere, End, Shortcut, TitleButton, answer_emoji_box, click_strip,
+    click_title_button, drag, emoji_box, explorer_windows_on_taskbar, is_claimed,
+    is_escape_claimed, kind, let_go, order, press_claimed, press_claimed_escape, resize,
+    screen_colours, shift, shows_emoji, strip_of, strips_of, tab_order, tabs_in, window_at,
+    windows_emoji_list,
 };
 use tabnest_win::titlebar::{State, dpi, in_front as focused, room_at, screen_bottom, state};
 use tabnest_win::tray::running;
@@ -704,6 +705,79 @@ fn tabs_open_and_close_until_none_is_left() {
     soon("the next folder starts a new strip", || {
         host.strip_is_on(next.id)
     });
+}
+
+/// Only that ×. Everything else still closes one tab.
+#[test]
+fn the_windows_own_cross_closes_all_its_tabs() {
+    let com = Com::start().unwrap();
+    let windows = [(); 4].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for window in &windows {
+        window.move_to(60, 60).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("cross").unwrap();
+    let mut host = Host::start(&data, &ids);
+    soon("grouped", || host.has_tabs(4) && host.strip_is_on(ids[0]));
+
+    // The last one gets a window of its own, which must stay.
+    host.choose(&shortcut, host.tab(3, 4).0 + 15, 'm');
+    soon("a window of its own", || host.on(ids[3]).has_tabs(1));
+    host.on(ids[0]).click_tab(&shortcut, 0, 3);
+    soon("the first tab has the focus", || focused() == ids[0]);
+    let strip = host.on(ids[0]).strip_id().unwrap().0;
+
+    // The button beside it closes nothing, also not when that tab closes in another way right after.
+    let normal = state(ids[0]);
+    click_title_button(strip, ids[0], TitleButton::Maximize).unwrap();
+    soon("maximized", || {
+        matches!(state(ids[0]), Some(State::Maximized(_)))
+    });
+    click_title_button(strip, ids[0], TitleButton::Restore).unwrap();
+    soon("back", || state(ids[0]) == normal);
+    windows[0].close().unwrap();
+    soon("one closed", || !is_explorer(ids[0]));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(ids[1..].iter().all(|w| is_explorer(*w)), "more closed");
+    soon("the next took over", || {
+        focused() == ids[1] && host.on(ids[1]).has_tabs(2)
+    });
+
+    let strip = host.on(ids[1]).strip_id().unwrap().0;
+    let start = Instant::now();
+    click_title_button(strip, ids[1], TitleButton::Close).unwrap();
+    soon("all its tabs closed", || {
+        !is_explorer(ids[1]) && !is_explorer(ids[2])
+    });
+    println!("closed in {:?}", start.elapsed());
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(is_explorer(ids[3]), "it closed another window");
+    soon("the other window still has its strip", || {
+        host.on(ids[3]).strip_shows(ids[3])
+    });
+    assert!(host.0.try_wait().unwrap().is_none(), "TabNest ended");
+}
+
+/// Many people push the pointer into the corner without looking.
+#[test]
+fn the_cross_works_in_the_corner_of_a_maximized_window() {
+    let com = Com::start().unwrap();
+    let windows = [(); 3].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    std::thread::sleep(Duration::from_millis(500));
+    let data = DataFolder::new("corner").unwrap();
+    let host = Host::start(&data, &ids);
+    soon("grouped", || host.has_tabs(3) && host.strip_is_on(ids[0]));
+    let strip = host.strip_id().unwrap().0;
+    click_title_button(strip, ids[0], TitleButton::Maximize).unwrap();
+    soon("maximized", || {
+        matches!(state(ids[0]), Some(State::Maximized(_))) && host.strip_is_on(ids[0])
+    });
+    click_title_button(strip, ids[0], TitleButton::CloseInCorner).unwrap();
+    soon("all closed", || !ids.iter().any(|w| is_explorer(*w)));
+    soon("no strip is left", || host.strip().is_none());
 }
 
 /// The owner's window shrank at the second **+**, because Windows showed the same window again.

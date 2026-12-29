@@ -112,8 +112,8 @@ pub fn close(&mut self, tab: TabId) -> Option<TabId> {
 - **Ask first:** a new dependency, a new registry entry, anything that needs the network, and each
   push, merge or release.
 - **Never:** load code into Explorer; install a keyboard or mouse hook; change Windows files or
-  machine-wide settings; ask for administrator rights; close a window the user didn't ask to close;
-  write folder names or paths to a log.
+  machine-wide settings; ask for administrator rights; close a window the user didn't ask to close
+  (the window's own × asks for all its tabs); write folder names or paths to a log.
 
 ## Phases, riskiest first
 

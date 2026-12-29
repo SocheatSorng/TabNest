@@ -15,6 +15,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::NotifyWinEvent;
 use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, TreeScope_Children};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_CONTROL,
@@ -23,16 +24,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{IWebBrowser2, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW,
-    GA_ROOT, GW_HWNDNEXT, GetAncestor, GetClassNameW, GetForegroundWindow, GetMessageW,
-    GetShellWindow, GetTopWindow, GetWindow, GetWindowThreadProcessId, IsWindowVisible, MSG,
-    PM_REMOVE, PeekMessageW, PostMessageW, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos,
-    WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP, WM_SETTEXT,
-    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WindowFromPoint,
+    AllowSetForegroundWindow, CreateWindowExW, DestroyWindow, DispatchMessageW,
+    EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_CAPTURESTART, FindWindowExW, GA_ROOT, GW_HWNDNEXT,
+    GetAncestor, GetClassNameW, GetForegroundWindow, GetMessageW, GetShellWindow, GetTopWindow,
+    GetWindow, GetWindowThreadProcessId, IsWindowVisible, MSG, OBJID_WINDOW, PM_REMOVE,
+    PeekMessageW, PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_RESTORE, SMTO_ABORTIFHUNG,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW,
+    SetForegroundWindow, SetWindowPos, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_HOTKEY, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
+    WM_QUIT, WM_RBUTTONUP, WM_SETTEXT, WM_SYSCOMMAND, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    WindowFromPoint,
 };
-use windows::core::{BSTR, HSTRING, Interface, Result, w};
+use windows::core::{BSTR, Error, HSTRING, Interface, Result, w};
 
 /// What kind of window this is, as its program calls it.
 #[must_use]
@@ -616,6 +619,55 @@ pub fn click_strip(process: u32, strip: WindowId, x: u16, button: Button) -> Res
         unsafe { PostMessageW(Some(handle(strip)), *message, WPARAM(0), point) }?;
     }
     Ok(())
+}
+
+/// Does what a click on a title bar button does, without the mouse: the announcement that the window
+/// holds on to the mouse, and then the button's command. Never posts the press itself, because the window
+/// then waits for the real mouse and is stuck. `strip` is told that the pointer is on the button.
+///
+/// # Errors
+/// If the window is gone.
+pub fn click_title_button(strip: WindowId, window: WindowId, button: TitleButton) -> Result<()> {
+    let buttons = crate::titlebar::buttons(window).ok_or_else(Error::from_thread)?;
+    let each = buttons.width / 3;
+    let (from_right, command) = match button {
+        TitleButton::Close | TitleButton::CloseInCorner => (0, SC_CLOSE),
+        TitleButton::Maximize => (1, SC_MAXIMIZE),
+        TitleButton::Restore => (1, SC_RESTORE),
+    };
+    let x = buttons.left + buttons.width - each * from_right - each / 2;
+    let y = buttons.top + buttons.height / 2;
+    let room = crate::titlebar::room_at(x, y).filter(|_| button == TitleButton::CloseInCorner);
+    let (x, y) = room.map_or((x, y), |r| (r.left + r.width - 1, r.top));
+    let point = LPARAM(isize::try_from((y << 16) | (x & 0xFFFF)).unwrap_or(0));
+    // SAFETY: the message carries only a point.
+    unsafe {
+        SendMessageTimeoutW(
+            handle(strip),
+            crate::strip::COUNT_TABS,
+            WPARAM(crate::strip::PRETEND_POINTER),
+            point,
+            SMTO_ABORTIFHUNG,
+            1000,
+            None,
+        )
+    };
+    for event in [EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTUREEND] {
+        // SAFETY: only announces something about a plain window number.
+        unsafe { NotifyWinEvent(event, handle(window), OBJID_WINDOW.0, 0) };
+    }
+    let command = WPARAM(usize::try_from(command).unwrap_or(0));
+    // SAFETY: the message carries only a command and a point.
+    unsafe { PostMessageW(Some(handle(window)), WM_SYSCOMMAND, command, point) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleButton {
+    Close,
+    /// With the pointer in the display's upper right corner, for a maximized window.
+    CloseInCorner,
+    Maximize,
+    Restore,
 }
 
 /// Whether a process shows a right-click menu.
