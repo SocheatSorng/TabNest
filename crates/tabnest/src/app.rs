@@ -8,17 +8,19 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use tabnest_core::emoji::Emoji;
 use tabnest_core::explorer::{Change, Signal, Tracker, WindowId};
 use tabnest_core::group::{Closed, Group};
 use tabnest_core::history::History;
 use tabnest_core::layout::{self, Area, Place, Shown};
 use tabnest_core::recovery::Identity;
 use tabnest_core::settings::Settings;
+use tabnest_win::emoji_box::{Answer, EmojiBox};
 use tabnest_win::events::Watcher;
 use tabnest_win::explorer::{ask_if_folder, is_explorer};
 use tabnest_win::ghost::Ghost;
 use tabnest_win::startup::{Startup, Status};
-use tabnest_win::strip::{Ask, Strip, View};
+use tabnest_win::strip::{Ask, Label, Strip, View};
 use tabnest_win::tabs;
 use tabnest_win::titlebar::{self, State};
 use tabnest_win::tray::{self, Choice, Tray};
@@ -80,7 +82,9 @@ pub fn run(setup: &Setup, history: &mut History) -> io::Result<()> {
             session,
             history,
             calm: false,
+            emoji: HashMap::new(),
         },
+        asking: None,
         bars: vec![Bar::new(Group::default())?],
         opening: HashMap::new(),
         moved: None,
@@ -147,6 +151,7 @@ pub fn run(setup: &Setup, history: &mut History) -> io::Result<()> {
             }
             app.answer(strip, ask);
         }
+        stale |= app.hear_emoji();
         for ask in app.tray.asks() {
             stale = true;
             if app.answer_tray(ask, &mut tracker).is_break() {
@@ -184,9 +189,24 @@ struct Care<'a> {
     history: &'a mut History,
     /// Nothing is happening, so there is time to ask Explorer things.
     calm: bool,
+    /// The tabs that show an emoji instead of their name. Kept in memory only, until the tab closes.
+    emoji: HashMap<WindowId, Emoji>,
 }
 
 impl Care<'_> {
+    /// Which of these tabs show only an emoji.
+    fn with_emoji(&self, tabs: &[WindowId]) -> Vec<bool> {
+        tabs.iter().map(|w| self.emoji.contains_key(w)).collect()
+    }
+
+    fn label(&self, window: WindowId) -> Label {
+        Label {
+            window,
+            name: titlebar::title(window),
+            emoji: self.emoji.get(&window).cloned(),
+        }
+    }
+
     fn focus(&self, window: WindowId) {
         if titlebar::state(window) == Some(State::Minimized) {
             return;
@@ -207,6 +227,8 @@ struct App<'a> {
     moved: Option<(Identity, Instant)>,
     /// The tab being dragged, and the label that follows the pointer.
     drag: Option<(WindowId, Option<Ghost>)>,
+    /// The box that asks for a tab's emoji, while it is open.
+    asking: Option<(WindowId, EmojiBox)>,
     /// When a new tab was last asked for, until its window opens.
     wanted: Option<Instant>,
     /// Every folder is a normal window, and stays one.
@@ -248,6 +270,7 @@ impl App<'_> {
     /// Makes every tab a normal window again, as it was before.
     fn pause(&mut self) {
         self.end_drag();
+        self.asking = None;
         self.opening.clear();
         self.moved = None;
         self.wanted = None;
@@ -382,6 +405,8 @@ impl App<'_> {
             Change::Closed => {
                 self.care.history.note("closed", window.0);
                 self.opening.remove(&window);
+                self.care.emoji.remove(&window);
+                self.asking.take_if(|(tab, _)| *tab == window);
                 if self.drag.as_ref().is_some_and(|(tab, _)| *tab == window) {
                     self.end_drag();
                 }
@@ -467,10 +492,55 @@ impl App<'_> {
                 care.history.note(event, 0);
             }
             Ask::MoveOut(window) => self.move_out(window),
+            Ask::ChooseEmoji(window) => self.ask_for_emoji(window),
+            Ask::RemoveEmoji(window) => drop(care.emoji.remove(&window)),
             Ask::Drop(window, x, y) => self.drop_tab(window, x, y),
             Ask::CancelDrag => self.end_drag(),
             Ask::Close(_) | Ask::Menu(..) | Ask::Stop | Ask::Drag(..) => {}
         }
+    }
+
+    /// Opens the box that asks for an emoji, below the tab.
+    fn ask_for_emoji(&mut self, window: WindowId) {
+        // First, because there is never more than one.
+        self.asking = None;
+        let Some(bar) = self.bars.iter().find(|bar| bar.group.contains(window)) else {
+            return;
+        };
+        let now = self.care.emoji.get(&window);
+        let dpi = titlebar::dpi(bar.strip.id());
+        let below = bar.strip.below(window);
+        self.asking = below
+            .and_then(|(x, y)| EmojiBox::open(x, y, dpi, now).ok())
+            .map(|open| (window, open));
+        if self.asking.is_none()
+            && let Some(active) = bar.group.active()
+        {
+            // The menu had the focus, so something has to get it.
+            self.care.focus(active);
+        }
+    }
+
+    /// Does what the user chose in the box, and closes it. Returns whether they did.
+    fn hear_emoji(&mut self) -> bool {
+        let Some(answer) = self.asking.as_ref().and_then(|(_, open)| open.answer()) else {
+            return false;
+        };
+        let Some((window, open)) = self.asking.take() else {
+            return false;
+        };
+        // Before the box goes, so that Windows doesn't choose another window.
+        let home = self.bars.iter().find(|bar| bar.group.contains(window));
+        if answer != Answer::Left
+            && let Some(active) = home.and_then(|bar| bar.group.active())
+        {
+            self.care.focus(active);
+        }
+        drop(open);
+        if let Answer::Chosen(emoji) = answer {
+            self.care.emoji.insert(window, emoji);
+        }
+        true
     }
 
     /// Shows where a dragged tab would land.
@@ -518,7 +588,8 @@ impl App<'_> {
         let tabs = bar.group.tabs();
         let active = tabs.iter().position(|w| Some(*w) == bar.group.active())?;
         let dpi = titlebar::dpi(bar.group.active()?);
-        let (index, line) = layout::landing(x - area.left, area.width, tabs.len(), active, dpi);
+        let emoji = self.care.with_emoji(tabs);
+        let (index, line) = layout::landing(x - area.left, area.width, &emoji, active, dpi);
         Some(Landing {
             strip: bar.strip.id(),
             index,
@@ -1037,14 +1108,14 @@ impl Bar {
             }
         };
         let dpi = titlebar::dpi(active);
-        let count = self.group.tabs().len();
-        let Some(area) = place.and_then(|free| layout::strip(free, count, dpi)) else {
+        let emoji = care.with_emoji(self.group.tabs());
+        let Some(area) = place.and_then(|free| layout::strip(free, &emoji, dpi)) else {
             self.hide_strip(care, "no room");
             return;
         };
         let tabs = self.group.tabs();
         let view = View {
-            tabs: tabs.iter().map(|w| (*w, titlebar::title(*w))).collect(),
+            tabs: tabs.iter().map(|w| care.label(*w)).collect(),
             active: tabs.iter().position(|w| *w == active).unwrap_or(0),
             dpi,
         };

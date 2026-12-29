@@ -62,6 +62,9 @@ impl Watcher {
         let mut message = MSG::default();
         // SAFETY: `message` is live and writable. Events are delivered during this call.
         while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if crate::emoji_box::takes(&message) {
+                continue;
+            }
             // SAFETY: `message` was just filled in by PeekMessageW.
             unsafe { DispatchMessageW(&raw const message) };
         }

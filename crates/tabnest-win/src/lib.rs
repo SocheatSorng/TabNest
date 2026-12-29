@@ -3,6 +3,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod com;
+pub mod emoji_box;
 pub mod events;
 pub mod explorer;
 pub mod ghost;

@@ -157,10 +157,15 @@ fn measure(name: &str, dpi: i32, how: DRAW_TEXT_FORMAT, widest: i32) -> (i32, i3
 
 /// The font for names. Whoever asks for it deletes it.
 pub(crate) fn font(dpi: i32) -> HFONT {
+    font_named(w!("Segoe UI"), scaled(12, dpi))
+}
+
+/// Any font, by its fixed name. Whoever asks for it deletes it.
+pub(crate) fn font_named(name: PCWSTR, size: i32) -> HFONT {
     // SAFETY: only plain values and fixed text.
     unsafe {
         CreateFontW(
-            -scaled(12, dpi),
+            -size,
             0,
             0,
             0,
@@ -173,7 +178,7 @@ pub(crate) fn font(dpi: i32) -> HFONT {
             CLIP_DEFAULT_PRECIS,
             CLEARTYPE_QUALITY,
             0,
-            w!("Segoe UI"),
+            name,
         )
     }
 }

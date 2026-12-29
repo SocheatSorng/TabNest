@@ -86,9 +86,14 @@ fn guides_run_the_same_checks_as_the_build_and_ci() {
 #[test]
 fn menu_items_in_the_readme_exist() {
     let menu = read("crates/tabnest-win/src/menu.rs").replace('&', "");
-    let item = "Move to its own window";
-    assert!(read("README.md").contains(&format!("**{item}**")));
-    assert!(menu.contains(&format!("\"{item}\"")));
+    for item in [
+        "Move to its own window",
+        "Choose an emoji",
+        "Remove the emoji",
+    ] {
+        assert!(read("README.md").contains(&format!("**{item}**")), "{item}");
+        assert!(menu.contains(&format!("\"{item}\"")), "{item}");
+    }
     assert!(
         !menu.contains("Quit TabNest"),
         "quitting is only at the icon"

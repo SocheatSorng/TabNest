@@ -10,9 +10,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use tabnest_core::emoji::Emoji;
 use tabnest_core::explorer::WindowId;
 use tabnest_core::group::Pick;
-use tabnest_core::layout::{Area, Spot, is_roomy, plus, scaled, spot_at, tabs};
+use tabnest_core::layout::{Area, Spot, is_early, is_roomy, plus, scaled, spot_at, tabs};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateSolidBrush, DRAW_TEXT_FORMAT, DT_CENTER,
@@ -23,7 +25,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetDoubleClickTime, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow,
@@ -43,6 +45,9 @@ pub const CLASS: PCWSTR = w!("TabNestStrip");
 /// Answers a desktop test with the number of tabs drawn.
 #[cfg(feature = "test-hooks")]
 pub(crate) const COUNT_TABS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
+
+#[cfg(feature = "test-hooks")]
+pub(crate) const ABOUT_EMOJI: usize = 1000;
 
 /// In a mouse message: the left button is down.
 pub(crate) const LEFT_HELD: usize = 1;
@@ -66,6 +71,10 @@ pub enum Ask {
     Menu(WindowId, i32, i32),
     /// The tab gets a window of its own.
     MoveOut(WindowId),
+    /// The user wants to choose an emoji for the tab.
+    ChooseEmoji(WindowId),
+    /// The tab shows its name again.
+    RemoveEmoji(WindowId),
     /// The tab is being dragged, and the pointer is at this point of the screen.
     Drag(WindowId, i32, i32),
     /// The tab was let go here.
@@ -75,13 +84,29 @@ pub enum Ask {
     Stop,
 }
 
+/// One tab, as the strip shows it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Label {
+    pub window: WindowId,
+    pub name: String,
+    /// Shown instead of the name.
+    pub emoji: Option<Emoji>,
+}
+
 /// What the strip shows.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct View {
-    /// Each tab's window and name.
-    pub tabs: Vec<(WindowId, String)>,
+    pub tabs: Vec<Label>,
     pub active: usize,
     pub dpi: i32,
+}
+
+impl View {
+    /// Which tabs show only an emoji.
+    #[must_use]
+    pub fn emoji(&self) -> Vec<bool> {
+        self.tabs.iter().map(|tab| tab.emoji.is_some()).collect()
+    }
 }
 
 #[derive(Default)]
@@ -100,6 +125,8 @@ struct Shared {
     hover: Option<Spot>,
     /// The label with the whole name of the tab that is pointed at.
     label: Option<Ghost>,
+    /// Since when the active tab has been active.
+    active_since: Option<Instant>,
 }
 
 /// A tab with the left button held down on it.
@@ -145,18 +172,25 @@ impl Shared {
     fn spot(&self, point: LPARAM) -> Option<Spot> {
         let (x, y) = position(point);
         let inside = (0..self.height).contains(&y);
-        let count = self.view.tabs.len();
+        let emoji = self.view.emoji();
         inside
-            .then(|| spot_at(x, self.width, count, self.view.active, self.view.dpi))
+            .then(|| spot_at(x, self.width, &emoji, self.view.active, self.view.dpi))
             .flatten()
     }
 
     fn window(&self, index: usize) -> Option<WindowId> {
-        self.view.tabs.get(index).map(|(window, _)| *window)
+        self.view.tabs.get(index).map(|tab| tab.window)
+    }
+
+    /// Where a tab starts, from the strip's own left edge.
+    fn left_of(&self, index: usize) -> Option<i32> {
+        let view = &self.view;
+        let all = tabs(self.width, &view.emoji(), view.active, view.dpi);
+        all.get(index).map(|tab| tab.left)
     }
 
     fn has(&self, window: WindowId) -> bool {
-        self.view.tabs.iter().any(|(tab, _)| *tab == window)
+        self.view.tabs.iter().any(|tab| tab.window == window)
     }
 
     /// The pointer moved while the button is held. Returns whether a drag starts now.
@@ -206,9 +240,21 @@ impl Shared {
     fn left(&self, point: LPARAM) -> Option<Ask> {
         match self.spot(point)? {
             Spot::Tab(index) => self.window(index).map(Ask::Show),
+            Spot::Cross(index) if self.is_new_cross(index) => self.window(index).map(Ask::Show),
             Spot::Cross(index) => self.window(index).map(Ask::Close),
             Spot::Plus => Some(Ask::New),
         }
+    }
+
+    /// Whether this × has only just appeared under the pointer, on an emoji tab that became active.
+    fn is_new_cross(&self, index: usize) -> bool {
+        let emoji = self.view.tabs.get(index).is_some_and(|t| t.emoji.is_some());
+        // SAFETY: reads one number.
+        let double_click = Duration::from_millis(unsafe { GetDoubleClickTime() }.into());
+        emoji
+            && self
+                .active_since
+                .is_some_and(|since| is_early(since.elapsed(), double_click))
     }
 
     /// What the middle button does at a point.
@@ -310,6 +356,10 @@ impl Strip {
         let changed = with(self.window, |shared| {
             let changed =
                 shared.view != *view || (shared.width, shared.height) != (area.width, area.height);
+            let active = |view: &View| view.tabs.get(view.active).map(|tab| tab.window);
+            if active(&shared.view) != active(view) {
+                shared.active_since = Some(Instant::now());
+            }
             shared.view.clone_from(view);
             (shared.width, shared.height) = (area.width, area.height);
             changed
@@ -411,8 +461,29 @@ impl Strip {
     /// Shows the right-click menu and waits for a choice.
     #[must_use]
     pub fn menu(&self, tab: WindowId, x: i32, y: i32) -> Option<Ask> {
-        let alone = with(self.window, |shared| shared.view.tabs.len() == 1);
-        crate::menu::choose(self.window, tab, alone, x, y)
+        let about = with(self.window, |shared| {
+            let tabs = &shared.view.tabs;
+            let label = tabs.iter().find(|label| label.window == tab)?;
+            Some(crate::menu::About {
+                tab,
+                alone: tabs.len() == 1,
+                has_emoji: label.emoji.is_some(),
+            })
+        })?;
+        crate::menu::choose(self.window, about, x, y)
+    }
+
+    /// The point on the screen just below a tab's left edge.
+    #[must_use]
+    pub fn below(&self, tab: WindowId) -> Option<(i32, i32)> {
+        let (left, height) = with(self.window, |shared| {
+            let index = shared.view.tabs.iter().position(|t| t.window == tab)?;
+            Some((shared.left_of(index)?, shared.height))
+        })?;
+        let mut corner = POINT { x: left, y: height };
+        // SAFETY: our own live window and a live point.
+        let _ = unsafe { ClientToScreen(self.window, &raw mut corner) };
+        Some((corner.x, corner.y))
     }
 
     /// Claims the tab shortcuts, or gives them back to other programs.
@@ -529,8 +600,15 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
         #[cfg(feature = "test-hooks")]
         COUNT_TABS => {
             // 0 asks how many tabs there are, and 1 or more which window that tab is.
+            // From `ABOUT_EMOJI` on: whether that tab shows an emoji.
             return LRESULT(with(window, |shared| match w.0.checked_sub(1) {
                 None => isize::try_from(shared.view.tabs.len()).unwrap_or(-1),
+                Some(tab) if tab >= ABOUT_EMOJI => {
+                    let emoji = shared.view.emoji();
+                    emoji
+                        .get(tab - ABOUT_EMOJI)
+                        .map_or(0, |has| isize::from(*has))
+                }
                 Some(tab) => shared.window(tab).map_or(0, |window| window.0),
             }));
         }
@@ -582,11 +660,9 @@ fn show_name(window: HWND) {
             return None;
         };
         let view = &shared.view;
-        let left = tabs(shared.width, view.tabs.len(), view.active, view.dpi)
-            .get(index)?
-            .left;
-        let (_, name) = view.tabs.get(index)?;
-        Some((name.clone(), left, shared.height, view.dpi))
+        let left = shared.left_of(index)?;
+        let name = view.tabs.get(index)?.name.clone();
+        Some((name, left, shared.height, view.dpi))
     });
     let Some((name, left, height, dpi)) = found.filter(|(name, ..)| !name.is_empty()) else {
         return;
@@ -734,8 +810,8 @@ fn simple(canvas: HDC, scene: &Scene) {
                 DrawTextW(canvas, &mut text, &raw mut area, style);
             }
         };
-        let places = tabs(scene.width, view.tabs.len(), view.active, view.dpi);
-        for (index, ((_, name), tab)) in view.tabs.iter().zip(places).enumerate() {
+        let places = tabs(scene.width, &view.emoji(), view.active, view.dpi);
+        for (index, (label, tab)) in view.tabs.iter().zip(places).enumerate() {
             let (left, width) = (tab.left, tab.width);
             let mut box_ = RECT {
                 left,
@@ -765,6 +841,10 @@ fn simple(canvas: HDC, scene: &Scene) {
                 write("×", area, DT_CENTER);
                 box_.right = left + cross;
             }
+            if let Some(emoji) = &label.emoji {
+                write(emoji.as_str(), box_, DT_CENTER);
+                continue;
+            }
             // On a narrow tab every pixel goes to the name, and none to dots.
             let (margin, end) = if is_roomy(width, view.dpi) {
                 (scaled(10, view.dpi), DT_END_ELLIPSIS)
@@ -775,7 +855,7 @@ fn simple(canvas: HDC, scene: &Scene) {
                 box_.right -= margin;
             }
             box_.left += margin;
-            write(name, box_, end);
+            write(&label.name, box_, end);
         }
         let (left, width) = plus(scene.width, view.dpi);
         let area = RECT {
@@ -815,11 +895,19 @@ mod tests {
     const A: WindowId = WindowId(11);
     const B: WindowId = WindowId(22);
 
+    fn named(window: WindowId, name: &str) -> Label {
+        Label {
+            window,
+            name: name.into(),
+            emoji: None,
+        }
+    }
+
     /// Two tabs of 200 with their × in the last 24, and the **+** from 400 to 430.
     fn strip() -> Shared {
         Shared {
             view: View {
-                tabs: vec![(A, "a".into()), (B, "b".into())],
+                tabs: vec![named(A, "a"), named(B, "b")],
                 active: 0,
                 dpi: 96,
             },
@@ -846,11 +934,26 @@ mod tests {
         assert_eq!(strip.middle(at(410, 5)), None);
     }
 
+    /// The second half of a double-click must not close the tab that the first half made active.
+    #[test]
+    fn a_cross_that_has_just_appeared_on_an_emoji_tab_does_nothing() {
+        let mut strip = strip();
+        strip.view.tabs[0].emoji = Emoji::new("📚");
+        // The emoji tab is 52 wide, with its × in the last 24.
+        strip.width = 52 + 200 + 30;
+        strip.active_since = Some(Instant::now());
+        assert_eq!(strip.left(at(45, 5)), Some(Ask::Show(A)));
+        assert_eq!(strip.left(at(240, 5)), Some(Ask::Close(B)));
+        strip.active_since = Instant::now().checked_sub(Duration::from_secs(10));
+        assert_eq!(strip.left(at(45, 5)), Some(Ask::Close(A)));
+        assert_eq!(strip.left(at(10, 5)), Some(Ask::Show(A)));
+    }
+
     #[test]
     fn a_shortcut_counts_only_while_a_tab_has_the_focus() {
         let other = WindowId(33);
         let mut second = strip();
-        second.view.tabs = vec![(other, "c".into())];
+        second.view.tabs = vec![named(other, "c")];
         SHARED.set(HashMap::from([(1, strip()), (2, second)]));
         let asks = || SHARED.with_borrow(|all| [1, 2].map(|strip| all[&strip].asks.clone()));
         shortcut(0, WindowId(44));
@@ -869,8 +972,8 @@ mod tests {
     #[test]
     fn a_tab_without_a_name_can_be_drawn() {
         let mut strip = strip();
-        for (_, name) in &mut strip.view.tabs {
-            name.clear();
+        for tab in &mut strip.view.tabs {
+            tab.name.clear();
         }
         let scene = strip.scene(LIGHT);
         for _ in 0..50 {
@@ -884,7 +987,7 @@ mod tests {
     fn drawing_leaves_nothing_of_the_old_picture() {
         const OLD: u32 = 0x00FF_0000;
         let mut strip = strip();
-        strip.view.tabs = vec![(A, "a".into()); 20];
+        strip.view.tabs = vec![named(A, "a"); 20];
         let scene = strip.scene(LIGHT);
         let new = |canvas: &Canvas| crate::look::draw(canvas, &scene).unwrap();
         let old = |canvas: &Canvas| simple(canvas.dc, &scene);

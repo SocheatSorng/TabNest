@@ -93,6 +93,9 @@ Until now that only happened once, at the end.
   While it exists, a frozen TabNest could hold up Explorer's input, so the owner chose to leave the preview alone.
 - **Quit TabNest** is no longer in a tab's right-click menu, where it was easy to click by accident (the owner's
   choice). It stays in the menu of the icon beside the clock.
+- Emoji tabs were added at the owner's wish, see the [intent](intent/emoji-tabs.md). The × of an emoji tab only
+  shows while it is active, so it ignores a click that comes within a double-click's time. The text box is the only
+  window of TabNest's that takes the focus.
 - Still open in task 8: the owner's install, day of use and uninstall.
 
 ## Design decisions

@@ -6,12 +6,13 @@ mod png;
 
 use std::io;
 use std::path::Path;
+use tabnest_core::emoji::Emoji;
 use tabnest_core::explorer::WindowId;
 use tabnest_core::icon::pixels;
 use tabnest_core::layout::{self, Area, Spot, scaled};
 use tabnest_win::look::Scene;
-use tabnest_win::strip::View;
-use tabnest_win::test_hooks::{label_picture, strip_picture};
+use tabnest_win::strip::{Label, View};
+use tabnest_win::test_hooks::{emoji_box_picture, label_picture, strip_picture};
 use tabnest_win::theme::{self, Colour, Palette};
 
 const NAMES: [&str; 8] = [
@@ -33,6 +34,8 @@ struct Row {
     pressed: bool,
     /// The tab that the line for a dragged one is in front of.
     mark: Option<usize>,
+    /// By place. An empty one, or none, leaves the name.
+    emoji: &'static [&'static str],
 }
 
 const fn row(tabs: usize, active: usize) -> Row {
@@ -42,10 +45,11 @@ const fn row(tabs: usize, active: usize) -> Row {
         hover: None,
         pressed: false,
         mark: None,
+        emoji: &[],
     }
 }
 
-const ROWS: [Row; 11] = [
+const ROWS: [Row; 15] = [
     row(1, 0),
     row(3, 1),
     Row {
@@ -78,6 +82,28 @@ const ROWS: [Row; 11] = [
         pressed: true,
         mark: Some(0),
         ..row(5, 2)
+    },
+    Row {
+        emoji: &["📚", "", "💰", "❤️"],
+        hover: Some(Spot::Tab(2)),
+        ..row(5, 0)
+    },
+    Row {
+        emoji: &["📚", "👨‍👩‍👧‍👦", "", "1️⃣", "⭐"],
+        hover: Some(Spot::Cross(4)),
+        mark: Some(1),
+        ..row(6, 4)
+    },
+    Row {
+        emoji: &["📚", "💰", "", "🎵", "", "🏠", "✅", "🔥"],
+        ..row(14, 2)
+    },
+    Row {
+        emoji: &[
+            "📚", "💰", "📷", "🎵", "🇰🇭", "🏠", "✅", "🔥", "⭐", "❤️", "🎓", "🧮", "🗂️", "🌍",
+            "🛠️", "🎮",
+        ],
+        ..row(16, 7)
     },
 ];
 
@@ -122,17 +148,24 @@ fn sheet(palette: Palette, dpi: i32) -> io::Result<Sheet> {
             width: width - px(108 + 138),
             height: px(30),
         };
-        let Some(area) = layout::strip(free, row.tabs, dpi) else {
+        let label = |(place, name): (usize, &&str)| Label {
+            window: WindowId(1),
+            name: (*name).into(),
+            emoji: row.emoji.get(place).and_then(|text| Emoji::new(text)),
+        };
+        let names = NAMES.iter().cycle().take(row.tabs).enumerate();
+        let view = View {
+            tabs: names.map(label).collect(),
+            active: row.active,
+            dpi,
+        };
+        let emoji = view.emoji();
+        let Some(area) = layout::strip(free, &emoji, dpi) else {
             continue;
         };
-        let names = NAMES.iter().cycle().take(row.tabs);
-        let places = layout::tabs(area.width, row.tabs, row.active, dpi);
+        let places = layout::tabs(area.width, &emoji, row.active, dpi);
         let scene = Scene {
-            view: View {
-                tabs: names.map(|name| (WindowId(1), (*name).into())).collect(),
-                active: row.active,
-                dpi,
-            },
+            view,
             width: area.width,
             height: area.height,
             hover: row.hover,
@@ -146,6 +179,16 @@ fn sheet(palette: Palette, dpi: i32) -> io::Result<Sheet> {
         // The window below the title bar has the active tab's colour, as in Explorer.
         sheet.fill(px(14), palette.active);
         sheet.fill(px(6), Colour(0x0080_8080));
+    }
+    for refused in [false, true] {
+        let (width, picture) = emoji_box_picture(dpi, palette, refused)?;
+        let top = sheet.pixels.len() / sheet.width.max(1);
+        let height = picture.len() / usize::try_from(width).unwrap_or(1).max(1);
+        sheet.fill(
+            i32::try_from(height).unwrap_or(0) + px(6),
+            Colour(0x0080_8080),
+        );
+        sheet.put(px(108), top, width, &picture);
     }
     for name in [
         NAMES[0],

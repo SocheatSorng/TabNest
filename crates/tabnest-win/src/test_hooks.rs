@@ -19,7 +19,7 @@ use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, TreeScope_
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_CONTROL,
     MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL,
-    VK_ESCAPE, VK_F24, VK_SHIFT,
+    VK_ESCAPE, VK_F24, VK_LWIN, VK_OEM_PERIOD, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{IWebBrowser2, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -29,10 +29,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PM_REMOVE, PeekMessageW, PostMessageW, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos,
     WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP, WM_SETTEXT,
     WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WindowFromPoint,
 };
-use windows::core::{BSTR, Interface, Result, w};
+use windows::core::{BSTR, HSTRING, Interface, Result, w};
 
 /// What kind of window this is, as its program calls it.
 #[must_use]
@@ -184,6 +184,22 @@ fn send(keys: &[VIRTUAL_KEY]) {
     let size = i32::try_from(size_of::<INPUT>()).unwrap_or(0);
     // SAFETY: `all` is live, and `size` is the size of one entry.
     unsafe { SendInput(&all, size) };
+}
+
+/// Presses Win + . to open Windows' own list of emoji, or Esc to close it. Only while the box for an emoji
+/// has the focus, so that no other program gets these keys. Returns whether it did.
+#[must_use]
+pub fn windows_emoji_list(open: WindowId, show: bool) -> bool {
+    let has_focus = crate::titlebar::in_front() == open;
+    if has_focus {
+        let keys: &[VIRTUAL_KEY] = if show {
+            &[VK_LWIN, VK_OEM_PERIOD]
+        } else {
+            &[VK_ESCAPE]
+        };
+        send(keys);
+    }
+    has_focus
 }
 
 /// Whether some program owns Ctrl+key, or Ctrl+Shift+key.
@@ -418,6 +434,68 @@ pub fn tab_order(strip: WindowId) -> Vec<WindowId> {
     let count = tabs_in(strip).unwrap_or(0);
     let order = (1..=count).filter_map(|tab| ask_strip(strip, tab));
     order.map(|tab| WindowId(tab.cast_signed())).collect()
+}
+
+/// Whether a tab shows an emoji instead of its name. The first tab is 0.
+#[must_use]
+pub fn shows_emoji(strip: WindowId, tab: usize) -> bool {
+    ask_strip(strip, crate::strip::ABOUT_EMOJI + tab + 1) == Some(1)
+}
+
+/// The open box for an emoji of one process.
+#[must_use]
+pub fn emoji_box(process: u32) -> Option<WindowId> {
+    let mut last = None;
+    // SAFETY: a plain window number and fixed text. The search ends with an error.
+    while let Ok(window) = unsafe { FindWindowExW(None, last, crate::emoji_box::CLASS, None) } {
+        last = Some(window);
+        let mut owner = 0;
+        // SAFETY: `owner` is a live out-pointer.
+        unsafe { GetWindowThreadProcessId(window, Some(&raw mut owner)) };
+        if owner == process {
+            return Some(WindowId(window.0 as isize));
+        }
+    }
+    None
+}
+
+/// Puts text into that box only, never into whatever has the focus, and presses a key there.
+///
+/// # Errors
+/// If the box is gone.
+pub fn answer_emoji_box(open: WindowId, text: Option<&str>, key: u16) -> Result<()> {
+    // SAFETY: a plain window number and fixed text.
+    let field = unsafe { FindWindowExW(Some(handle(open)), None, w!("EDIT"), None) }?;
+    if let Some(text) = text {
+        let text = HSTRING::from(text);
+        let pointer = LPARAM(text.as_ptr() as isize);
+        // SAFETY: the text outlives the call, and Windows copies it to the other program.
+        unsafe {
+            SendMessageTimeoutW(
+                field,
+                WM_SETTEXT,
+                WPARAM(0),
+                pointer,
+                SMTO_ABORTIFHUNG,
+                1000,
+                None,
+            )
+        };
+    }
+    // SAFETY: the message carries only a key.
+    unsafe { PostMessageW(Some(field), WM_KEYDOWN, WPARAM(key.into()), LPARAM(0)) }
+}
+
+/// The box for an emoji, drawn without a window: its width, and its pixels.
+///
+/// # Errors
+/// If Windows has no memory for the picture.
+pub fn emoji_box_picture(
+    dpi: i32,
+    palette: crate::theme::Palette,
+    refused: bool,
+) -> Result<(i32, Vec<u32>)> {
+    crate::emoji_box::picture(dpi, palette, refused)
 }
 
 /// The strip's pixels as 0xRRGGBB, drawn without a window.

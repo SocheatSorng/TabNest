@@ -159,6 +159,7 @@ struct Kit {
     /// For narrow tabs, without dots, so that every pixel goes to the name.
     narrow: IDWriteTextFormat,
     cross: IDWriteTextFormat,
+    emoji: IDWriteTextFormat,
     folder: Option<Icon>,
 }
 
@@ -248,12 +249,12 @@ impl Painter {
         self.block(0, 0, scene.width, height + px(20), px(8), colours.back);
 
         let mut folders = vec![];
-        let places = tabs(scene.width, view.tabs.len(), view.active, dpi);
+        let places = tabs(scene.width, &view.emoji(), view.active, dpi);
         let hovered =
             |index| matches!(scene.hover, Some(Spot::Tab(i) | Spot::Cross(i)) if i == index);
         // A line only where neither neighbour has a shape of its own.
         let plain = |index: usize| index != view.active && !hovered(index);
-        for (index, ((_, name), tab)) in view.tabs.iter().zip(&places).enumerate() {
+        for (index, (label, tab)) in view.tabs.iter().zip(&places).enumerate() {
             let (left, right) = (tab.left, tab.left + tab.width);
             let roomy = is_roomy(tab.width, dpi);
             let text = if index == view.active {
@@ -280,7 +281,7 @@ impl Painter {
                 self.block(right - line, px(9), right, height - px(7), 0, colours.line);
             }
             let mut start = left + px(if roomy { MARGIN } else { 3 });
-            if has_icon(tab.width, dpi) && kit.folder.is_some() {
+            if label.emoji.is_none() && has_icon(tab.width, dpi) && kit.folder.is_some() {
                 folders.push(start);
                 start += px(FOLDER + 6);
             }
@@ -292,8 +293,19 @@ impl Painter {
                 self.text("\u{E8BB}", &kit.cross, place, ink);
                 end = left + cross - px(2);
             }
+            if let Some(emoji) = &label.emoji {
+                // In the middle of the tab, or of what the × leaves.
+                let place = (
+                    left,
+                    px(1),
+                    tab.cross.map_or(right, |_| end + px(4)),
+                    height,
+                );
+                self.text(emoji.as_str(), &kit.emoji, place, text);
+                continue;
+            }
             let format = if roomy { &kit.name } else { &kit.narrow };
-            self.text(name, format, (start, px(1), end, height), text);
+            self.text(&label.name, format, (start, px(1), end, height), text);
         }
 
         let (left, width) = plus(scene.width, dpi);
@@ -453,8 +465,12 @@ impl Kit {
         let cross = format(write, signs, scaled(8, dpi))?;
         // SAFETY: the format is live.
         unsafe { cross.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER) }?;
+        let emoji = format(write, w!("Segoe UI Emoji"), scaled(16, dpi))?;
+        // SAFETY: the format is live.
+        unsafe { emoji.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER) }?;
         Ok(Self {
             name,
+            emoji,
             narrow: format(write, names, scaled(12, dpi))?,
             cross,
             folder: folder(scaled(FOLDER, dpi)),

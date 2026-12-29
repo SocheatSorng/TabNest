@@ -53,10 +53,14 @@ administrator rights.
 | Change the order | Drag a tab. A blue line shows where it lands, and Esc cancels |
 | See two folders side by side | Drag a tab out of the strip, or right-click it, then **Move to its own window** |
 | Bring a tab back | Drag it into the other strip |
+| Show an emoji instead of the name | Right-click the tab, then **Choose an emoji**. **Win + .** opens Windows' own list. **Remove the emoji** brings the name back |
 | Stop TabNest | Click the icon beside the clock, then **Quit TabNest** |
 
 With many tabs, only the active one stays easy to read, and the **×** disappears. Point at a tab to see
 its whole name. Use a middle-click, Ctrl+W or the right-click menu to close one then.
+
+A tab keeps its emoji until you close it or TabNest stops. Nothing about it is saved. Windows 10 has no pictures
+of country flags, so those show as two letters.
 
 The tabs follow the light, dark and high contrast settings of Windows.
 

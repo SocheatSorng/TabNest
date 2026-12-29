@@ -20,9 +20,10 @@ use tabnest_win::explorer::{ask_if_folder, is_explorer};
 use tabnest_win::launch;
 use tabnest_win::tabs;
 use tabnest_win::test_hooks::{
-    Button, Elsewhere, End, Shortcut, click_strip, drag, explorer_windows_on_taskbar, is_claimed,
-    is_escape_claimed, kind, let_go, order, press_claimed, press_claimed_escape, resize,
-    screen_colours, shift, strip_of, strips_of, tab_order, tabs_in, window_at,
+    Button, Elsewhere, End, Shortcut, answer_emoji_box, click_strip, drag, emoji_box,
+    explorer_windows_on_taskbar, is_claimed, is_escape_claimed, kind, let_go, order, press_claimed,
+    press_claimed_escape, resize, screen_colours, shift, shows_emoji, strip_of, strips_of,
+    tab_order, tabs_in, window_at, windows_emoji_list,
 };
 use tabnest_win::titlebar::{State, dpi, in_front as focused, room_at, screen_bottom, state};
 use tabnest_win::tray::running;
@@ -111,6 +112,24 @@ impl Host {
         self.click(shortcut, self.tab(index, count).0 + 15, Button::Left);
     }
 
+    /// Which tabs show an emoji.
+    fn emoji(&self, count: usize) -> Vec<bool> {
+        let strip = self.strip_id().unwrap().0;
+        (0..count).map(|tab| shows_emoji(strip, tab)).collect()
+    }
+
+    /// Opens the box for a tab's emoji from its menu.
+    fn open_emoji_box(&self, shortcut: &Shortcut, index: usize, count: usize) -> WindowId {
+        self.choose(shortcut, self.tab(index, count).0 + 15, 'e');
+        let open = wait_for(|| emoji_box(self.0.id()).filter(|w| focused() == *w));
+        assert!(open.is_some(), "no box with the focus");
+        open.unwrap()
+    }
+
+    fn has_no_box(&self) -> bool {
+        emoji_box(self.0.id()).is_none()
+    }
+
     /// The left and right edge of a tab.
     fn tab(&self, index: usize, count: usize) -> (u16, u16) {
         // Which tab is active only matters among many.
@@ -120,7 +139,7 @@ impl Host {
     fn tab_among(&self, index: usize, count: usize, active: usize) -> (u16, u16) {
         // While a window is still growing, its strip lags a moment behind.
         let width = wait_for(|| self.strip()).unwrap().width;
-        let tab = layout::tabs(width, count, active, self.dpi())[index];
+        let tab = layout::tabs(width, &self.emoji(count), active, self.dpi())[index];
         let edge = |x: i32| u16::try_from(x).unwrap();
         (edge(tab.left), edge(tab.left + tab.width))
     }
@@ -872,6 +891,138 @@ fn shortcuts_switch_tabs_and_belong_to_them_only() {
         let maximized = matches!(state(ids[0]), Some(State::Maximized(_)));
         focused() == ids[0] && maximized && host.strip_is_on(ids[0])
     });
+}
+
+const ENTER: u16 = 0x0D;
+const ESC: u16 = 0x1B;
+
+#[test]
+fn a_tab_can_show_an_emoji_until_it_closes() {
+    let com = Com::start().unwrap();
+    let windows = [(); 3].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for window in &windows {
+        window.move_to(60, 60).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let shortcut = Shortcut::register().unwrap();
+    let elsewhere = Elsewhere::open().unwrap();
+    let data = DataFolder::new("emoji").unwrap();
+    let host = Host::start(&data, &ids);
+    soon("grouped", || host.has_tabs(3) && host.strip_is_on(ids[0]));
+    host.click_tab(&shortcut, 0, 3);
+    soon("the first tab has the focus", || focused() == ids[0]);
+    let places = ids.map(state);
+    let width = |tab| {
+        let (left, right) = host.tab(tab, 3);
+        right - left
+    };
+    let named = width(0);
+
+    // Esc and a click elsewhere change nothing.
+    let open = host.open_emoji_box(&shortcut, 1, 3);
+    // Otherwise Ctrl+T would open a tab instead of reaching the box.
+    soon("shortcuts given back", || !is_claimed(false, T));
+    answer_emoji_box(open, Some("📚"), ESC).unwrap();
+    soon("closed, and the focus is back", || {
+        host.has_no_box() && focused() == ids[0]
+    });
+    host.open_emoji_box(&shortcut, 1, 3);
+    assert!((0..3).any(|_| shortcut.press()));
+    assert!(elsewhere.focus(), "the focus did not move");
+    soon("closed by a click elsewhere", || host.has_no_box());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!ids.contains(&focused()), "it took the focus back");
+    assert_eq!(host.emoji(3), [false; 3]);
+
+    // Text is refused, and then an emoji is taken.
+    host.click_tab(&shortcut, 0, 3);
+    soon("the first tab again", || focused() == ids[0]);
+    let open = host.open_emoji_box(&shortcut, 1, 3);
+    answer_emoji_box(open, Some("BRHSB"), ENTER).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(emoji_box(host.0.id()), Some(open), "text was taken");
+    picture("emoji-box", ids[0]);
+    answer_emoji_box(open, Some("📚"), ENTER).unwrap();
+    soon("the second tab shows it", || {
+        host.has_no_box() && focused() == ids[0] && host.emoji(3) == [false, true, false]
+    });
+    // It is narrower, and the others get the room.
+    assert!(width(1) < named / 2 && width(0) > named, "{named}");
+    assert_eq!(ids.map(state), places, "a window moved");
+    std::thread::sleep(Duration::from_millis(300));
+    picture("emoji", ids[0]);
+    emoji_stays_with_its_tab(&host, &shortcut, ids);
+
+    // A closed tab takes its emoji along, and the next one starts with its name.
+    windows[1].close().unwrap();
+    soon("closed", || {
+        host.on(focused()).has_tabs(2) && host.emoji(2) == [false; 2]
+    });
+}
+
+/// If that list took the focus, the box would close before the user could pick anything.
+#[test]
+fn windows_own_emoji_list_leaves_the_box_open() {
+    let com = Com::start().unwrap();
+    let window = TestWindow::open(&com).unwrap();
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("list").unwrap();
+    let host = Host::start(&data, &[window.id]);
+    soon("one tab", || {
+        host.has_tabs(1) && host.strip_is_on(window.id)
+    });
+    host.click_tab(&shortcut, 0, 1);
+    soon("it has the focus", || focused() == window.id);
+    let open = host.open_emoji_box(&shortcut, 0, 1);
+    assert!(windows_emoji_list(open, true));
+    std::thread::sleep(Duration::from_secs(2));
+    println!("with the list open, the focus is on {}", kind(focused()));
+    picture("emoji-list", window.id);
+    assert_eq!(emoji_box(host.0.id()), Some(open), "the box closed");
+    assert!(windows_emoji_list(open, false), "the box lost the focus");
+    std::thread::sleep(Duration::from_millis(500));
+    // The list took the Esc. The box is still there.
+    assert_eq!(emoji_box(host.0.id()), Some(open), "no list was open");
+    answer_emoji_box(open, Some("⭐"), ENTER).unwrap();
+    soon("the emoji shows", || host.emoji(1) == [true]);
+}
+
+/// Through a switch, a double-click on it, another place, a window of its own and a pause.
+fn emoji_stays_with_its_tab(host: &Host, shortcut: &Shortcut, ids: [WindowId; 3]) {
+    // Where its × will be. The second click comes at once.
+    let end = host.tab(1, 3).1 - 10;
+    host.click(shortcut, end, Button::Left);
+    soon("active", || focused() == ids[1] && host.strip_is_on(ids[1]));
+    host.click(shortcut, end, Button::Left);
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(is_explorer(ids[1]), "a double-click closed the tab");
+
+    host.drag(shortcut, 1, 3, host.before(0, 3), End::Drop);
+    soon("first in the row", || {
+        host.order() == [ids[1], ids[0], ids[2]] && host.emoji(3) == [true, false, false]
+    });
+    host.choose(shortcut, host.tab(0, 3).0 + 15, 'm');
+    soon("a window of its own", || {
+        host.on(ids[1]).has_tabs(1) && host.emoji(1) == [true]
+    });
+    host.choose_at_icon(shortcut, 'p');
+    soon("paused", || host.strip().is_none());
+    host.choose_at_icon(shortcut, 'r');
+    let its_place = || host.order().iter().position(|w| *w == ids[1]);
+    soon("back after a pause", || {
+        host.on(focused()).has_tabs(3)
+            && its_place().is_some_and(|at| host.emoji(3)[at])
+            && host.emoji(3).iter().filter(|e| **e).count() == 1
+    });
+
+    let at = its_place().unwrap();
+    let there = host.tab(at, 3).0 + 15;
+    host.choose(shortcut, there, 'r');
+    soon("removed", || host.emoji(3) == [false; 3]);
+    let open = host.open_emoji_box(shortcut, at, 3);
+    answer_emoji_box(open, Some("❤️"), ENTER).unwrap();
+    soon("another one", || host.emoji(3)[at]);
 }
 
 /// Nothing opens there. The menu is only for tabs.

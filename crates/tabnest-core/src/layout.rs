@@ -1,5 +1,7 @@
 //! Where the strip and its tabs go. Sizes are for a 100% display and scale with `dpi`.
 
+use std::time::Duration;
+
 /// A rectangle on the screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Area {
@@ -68,9 +70,12 @@ const WITH_CROSS: i32 = 72;
 /// The active tab stays at least this wide, so its name can be read among many.
 const ACTIVE_TAB: i32 = 100;
 /// No tab shrinks below this to make room for the active one.
+const NARROWEST_TAB: i32 = 8;
+/// A tab that shows only an emoji. It has room for a ×, also while it has none, so that no tab moves when
+/// another one becomes active.
+const EMOJI_TAB: i32 = 52;
 /// The toolbar starts at most this far after the icon.
 const TOOLBAR_GAP: i32 = 24;
-const NARROWEST_TAB: i32 = 8;
 /// Title bar kept free so the window can still be dragged.
 const DRAG_SPACE: i32 = 60;
 
@@ -123,40 +128,73 @@ pub fn after_toolbar(
     (left < end).then_some(left)
 }
 
-/// Fits `count` tabs and the **+** into the free part of a title bar. `None` if there is no
-/// useful room.
+/// Fits the tabs and the **+** into the free part of a title bar. `emoji` says for each tab whether it
+/// shows only an emoji. `None` if there is no useful room.
 #[must_use]
-pub fn strip(free: Area, count: usize, dpi: i32) -> Option<Area> {
-    let count = i32::try_from(count).ok().filter(|c| *c > 0)?;
+pub fn strip(free: Area, emoji: &[bool], dpi: i32) -> Option<Area> {
+    let count = i32::try_from(emoji.len()).ok().filter(|c| *c > 0)?;
     let plus = scaled(PLUS, dpi);
     let room = free.width - scaled(DRAG_SPACE, dpi) - plus;
-    let tab = scaled(WIDEST_TAB, dpi).min(room / count);
-    (tab > 0 && free.height > 0).then_some(Area {
-        width: tab * count + plus,
+    let (short, named) = (short_tab(room, count, dpi), named(emoji));
+    let all_short = short * (count - named);
+    let tab = scaled(WIDEST_TAB, dpi).min((room - all_short) / named.max(1));
+    (short > 0 && tab > 0 && free.height > 0).then_some(Area {
+        width: tab * named + all_short + plus,
         ..free
     })
 }
 
-/// Where each tab goes. All are equally wide, until that makes the active one too narrow to read.
+/// How many tabs show their name.
+fn named(emoji: &[bool]) -> i32 {
+    let count = emoji.iter().filter(|emoji| !**emoji).count();
+    i32::try_from(count).unwrap_or(i32::MAX)
+}
+
+/// How wide the emoji tabs are. Never wider than the others.
+fn short_tab(room: i32, count: i32, dpi: i32) -> i32 {
+    scaled(EMOJI_TAB, dpi).min(room / count.max(1))
+}
+
+/// Where each tab goes. All with a name are equally wide, until that makes the active one too narrow to
+/// read.
 #[must_use]
-pub fn tabs(strip_width: i32, count: usize, active: usize, dpi: i32) -> Vec<Tab> {
+pub fn tabs(strip_width: i32, emoji: &[bool], active: usize, dpi: i32) -> Vec<Tab> {
     let room = (strip_width - scaled(PLUS, dpi)).max(0);
-    let all = i32::try_from(count).unwrap_or(i32::MAX).max(1);
-    let even = room / all;
-    let others = (room - scaled(ACTIVE_TAB, dpi)) / (all - 1).max(1);
-    let (wide, narrow) = if even < scaled(ACTIVE_TAB, dpi) && others >= scaled(NARROWEST_TAB, dpi) {
-        (room - others * (all - 1), others)
+    let count = i32::try_from(emoji.len()).unwrap_or(i32::MAX);
+    let (short, named) = (short_tab(room, count, dpi), named(emoji));
+    let room = room - short * (count - named);
+    let even = room / named.max(1);
+    let others = (room - scaled(ACTIVE_TAB, dpi)) / (named - 1).max(1);
+    let grows = emoji.get(active) == Some(&false)
+        && even < scaled(ACTIVE_TAB, dpi)
+        && others >= scaled(NARROWEST_TAB, dpi);
+    let (wide, narrow) = if grows {
+        (room - others * (named - 1), others)
     } else {
         (even, even)
     };
-    // Either every tab has a × or none has. Tabs shift when the active one changes, so with a × on
-    // that one only, the second half of a double-click could close a tab.
+    // Either every tab with a name has a × or none has. Tabs shift when the active one changes, so with a ×
+    // on that one only, the second half of a double-click could close a tab. Beside emoji tabs they could
+    // shift further than one × is wide, so there it takes tabs that never shift.
     let cross = scaled(CROSS, dpi);
-    let with_cross = even >= scaled(WITH_CROSS, dpi);
+    let enough = if named == count {
+        WITH_CROSS
+    } else {
+        ACTIVE_TAB
+    };
+    let with_cross = even >= scaled(enough, dpi);
     let mut left = 0;
-    (0..count)
-        .map(|index| {
-            let width = if index == active { wide } else { narrow };
+    emoji
+        .iter()
+        .enumerate()
+        .map(|(index, emoji)| {
+            let is_active = index == active;
+            let (width, with_cross) = match (emoji, is_active) {
+                // The × on the active one only. `is_early` keeps the second half of a double-click off it.
+                (true, _) => (short, is_active && short == scaled(EMOJI_TAB, dpi)),
+                (false, true) => (wide, with_cross),
+                (false, false) => (narrow, with_cross),
+            };
             let tab = Tab {
                 left,
                 width,
@@ -166,6 +204,13 @@ pub fn tabs(strip_width: i32, count: usize, active: usize, dpi: i32) -> Vec<Tab>
             tab
         })
         .collect()
+}
+
+/// Whether a click on an emoji tab's × comes too soon after that tab became active. The × has only just
+/// appeared then, and the click was meant for the tab.
+#[must_use]
+pub fn is_early(since_active: Duration, double_click: Duration) -> bool {
+    since_active <= double_click
 }
 
 /// Whether a tab has room for a margin around its name.
@@ -190,23 +235,23 @@ pub fn plus(strip_width: i32, dpi: i32) -> (i32, i32) {
 /// Where a tab dropped at `x` lands: in front of which tab, and the place of the line that shows it.
 /// Both count from the strip's own left edge.
 #[must_use]
-pub fn landing(x: i32, strip_width: i32, count: usize, active: usize, dpi: i32) -> (usize, i32) {
-    let places = tabs(strip_width, count, active, dpi);
+pub fn landing(x: i32, strip_width: i32, emoji: &[bool], active: usize, dpi: i32) -> (usize, i32) {
+    let places = tabs(strip_width, emoji, active, dpi);
     let next = places.iter().position(|tab| x < tab.left + tab.width / 2);
     let line = |index: usize| places.get(index).map(|tab| tab.left);
     let end = places.last().map_or(0, |tab| tab.left + tab.width);
-    let index = next.unwrap_or(count);
+    let index = next.unwrap_or(emoji.len());
     (index, line(index).unwrap_or(end))
 }
 
 /// What is at `x`, counted from the strip's own left edge.
 #[must_use]
-pub fn spot_at(x: i32, strip_width: i32, count: usize, active: usize, dpi: i32) -> Option<Spot> {
+pub fn spot_at(x: i32, strip_width: i32, emoji: &[bool], active: usize, dpi: i32) -> Option<Spot> {
     let inside = |(left, width): (i32, i32), x: i32| (left..left + width).contains(&x);
     if inside(plus(strip_width, dpi), x) {
         return Some(Spot::Plus);
     }
-    let places = tabs(strip_width, count, active, dpi);
+    let places = tabs(strip_width, emoji, active, dpi);
     let index = places
         .iter()
         .position(|tab| inside((tab.left, tab.width), x))?;
@@ -235,6 +280,10 @@ mod tests {
             width,
             height: 30,
         }
+    }
+
+    fn named_tabs(count: usize) -> Vec<bool> {
+        vec![false; count]
     }
 
     #[test]
@@ -277,8 +326,8 @@ mod tests {
 
     #[test]
     fn a_tab_lands_at_the_nearest_edge() {
-        let width = strip(free(1600), 3, 96).unwrap().width;
-        let at = |x| landing(x, width, 3, 0, 96);
+        let width = strip(free(1600), &named_tabs(3), 96).unwrap().width;
+        let at = |x| landing(x, width, &named_tabs(3), 0, 96);
         assert_eq!([at(-50), at(0), at(99)], [(0, 0); 3]);
         assert_eq!([at(100), at(299)], [(1, 200); 2]);
         assert_eq!([at(300), at(499)], [(2, 400); 2]);
@@ -287,7 +336,7 @@ mod tests {
 
     #[test]
     fn few_tabs_stay_at_their_widest() {
-        let area = strip(free(800), 2, 96).unwrap();
+        let area = strip(free(800), &named_tabs(2), 96).unwrap();
         assert_eq!(
             (area.left, area.top, area.width, area.height),
             (100, 5, 430, 30)
@@ -297,14 +346,14 @@ mod tests {
     #[test]
     fn many_tabs_shrink_and_leave_room_to_drag_the_window() {
         for count in [4, 10, 30] {
-            let area = strip(free(800), count, 96).unwrap();
+            let area = strip(free(800), &named_tabs(count), 96).unwrap();
             assert!(area.width <= 740, "{count} tabs: {}", area.width);
         }
     }
 
     #[test]
     fn tabs_grow_with_the_display_scale() {
-        assert_eq!(strip(free(2000), 1, 192).unwrap().width, 460);
+        assert_eq!(strip(free(2000), &named_tabs(1), 192).unwrap().width, 460);
     }
 
     /// As measured on a real window: the icon ends at 27, the buttons are at 39 to 96.
@@ -329,36 +378,42 @@ mod tests {
     #[test]
     fn a_window_too_narrow_has_no_strip() {
         for width in [0, 60, 94] {
-            assert_eq!(strip(free(width), 5, 96), None, "{width}");
+            assert_eq!(strip(free(width), &named_tabs(5), 96), None, "{width}");
         }
-        assert_eq!(strip(free(800), 0, 96), None);
+        assert_eq!(strip(free(800), &named_tabs(0), 96), None);
     }
 
     #[test]
     fn every_point_belongs_to_what_is_drawn_there() {
         for dpi in [96, 144, 192] {
-            let width = strip(free(1600), 3, dpi).unwrap().width;
-            for (index, tab) in tabs(width, 3, 1, dpi).into_iter().enumerate() {
+            let width = strip(free(1600), &named_tabs(3), dpi).unwrap().width;
+            for (index, tab) in tabs(width, &named_tabs(3), 1, dpi).into_iter().enumerate() {
                 let (cross, size) = tab.cross.unwrap();
-                let at = |x| spot_at(tab.left + x, width, 3, 1, dpi);
+                let at = |x| spot_at(tab.left + x, width, &named_tabs(3), 1, dpi);
                 assert_eq!(at(0), Some(Spot::Tab(index)));
                 assert_eq!(at(cross - 1), Some(Spot::Tab(index)));
                 assert_eq!(at(cross), Some(Spot::Cross(index)));
                 assert_eq!(at(cross + size - 1), Some(Spot::Cross(index)));
             }
             let (left, size) = plus(width, dpi);
-            assert_eq!(spot_at(left, width, 3, 1, dpi), Some(Spot::Plus));
-            assert_eq!(spot_at(left + size - 1, width, 3, 1, dpi), Some(Spot::Plus));
-            assert_eq!(spot_at(-1, width, 3, 1, dpi), None);
-            assert_eq!(spot_at(width, width, 3, 1, dpi), None);
+            assert_eq!(
+                spot_at(left, width, &named_tabs(3), 1, dpi),
+                Some(Spot::Plus)
+            );
+            assert_eq!(
+                spot_at(left + size - 1, width, &named_tabs(3), 1, dpi),
+                Some(Spot::Plus)
+            );
+            assert_eq!(spot_at(-1, width, &named_tabs(3), 1, dpi), None);
+            assert_eq!(spot_at(width, width, &named_tabs(3), 1, dpi), None);
         }
     }
 
     #[test]
     fn the_active_tab_stays_readable_among_many() {
         for active in [0, 7, 19] {
-            let width = strip(free(560), 20, 96).unwrap().width;
-            let all = tabs(width, 20, active, 96);
+            let width = strip(free(560), &named_tabs(20), 96).unwrap().width;
+            let all = tabs(width, &named_tabs(20), active, 96);
             assert!(all[active].width >= 100, "{all:?}");
             assert!(all.iter().all(|t| t.width >= 15), "{all:?}");
             // Side by side, without a gap, up to the +.
@@ -369,7 +424,7 @@ mod tests {
 
     #[test]
     fn tabs_stay_equal_when_nothing_would_be_left_for_the_others() {
-        let all = tabs(200, 20, 3, 96);
+        let all = tabs(200, &named_tabs(20), 3, 96);
         assert!(all.iter().all(|t| t.width == 8), "{all:?}");
     }
 
@@ -378,16 +433,19 @@ mod tests {
         for dpi in [96, 120, 144, 192] {
             for (count, room) in (2..30).flat_map(|c| (100..1900).step_by(50).map(move |r| (c, r)))
             {
-                let Some(area) = strip(free(room), count, dpi) else {
+                let Some(area) = strip(free(room), &named_tabs(count), dpi) else {
                     continue;
                 };
                 for old in [0, count / 2, count - 1] {
                     // Both ends of what isn't the ×. All points between them lie in the same tab.
-                    for (new, tab) in tabs(area.width, count, old, dpi).iter().enumerate() {
+                    for (new, tab) in tabs(area.width, &named_tabs(count), old, dpi)
+                        .iter()
+                        .enumerate()
+                    {
                         let end = tab.cross.map_or(tab.width, |(cross, _)| cross) - 1;
                         for x in [tab.left, tab.left + end] {
-                            let first = spot_at(x, area.width, count, old, dpi);
-                            let second = spot_at(x, area.width, count, new, dpi);
+                            let first = spot_at(x, area.width, &named_tabs(count), old, dpi);
+                            let second = spot_at(x, area.width, &named_tabs(count), new, dpi);
                             assert_eq!(
                                 first,
                                 Some(Spot::Tab(new)),
@@ -403,10 +461,98 @@ mod tests {
 
     #[test]
     fn a_narrow_tab_cannot_be_closed_by_a_click() {
-        let width = strip(free(800), 20, 96).unwrap().width;
+        let width = strip(free(800), &named_tabs(20), 96).unwrap().width;
         for x in 0..plus(width, 96).0 {
-            let spot = spot_at(x, width, 20, 4, 96);
+            let spot = spot_at(x, width, &named_tabs(20), 4, 96);
             assert!(!matches!(spot, Some(Spot::Cross(_))), "{x}");
         }
+    }
+
+    #[test]
+    fn an_emoji_tab_is_much_narrower() {
+        let mixed = [false, true, false, true];
+        let area = strip(free(1600), &mixed, 96).unwrap();
+        let widths: Vec<_> = tabs(area.width, &mixed, 0, 96)
+            .iter()
+            .map(|t| t.width)
+            .collect();
+        assert_eq!(widths, [200, 52, 200, 52]);
+        // The other tabs get the room that they leave.
+        let crowded = |emoji: &[bool]| {
+            let width = strip(free(700), emoji, 96).unwrap().width;
+            tabs(width, emoji, 0, 96)[0].width
+        };
+        assert!(crowded(&[false, true, true, true]) > crowded(&[false; 4]));
+        // Only emoji.
+        let all = [true; 3];
+        let width = strip(free(1600), &all, 96).unwrap().width;
+        assert_eq!(width, 3 * 52 + 30);
+    }
+
+    #[test]
+    fn tabs_of_both_kinds_lie_side_by_side_up_to_the_plus() {
+        for dpi in [96, 120, 144, 192] {
+            for (count, room) in (1..30).flat_map(|c| (100..1900).step_by(150).map(move |r| (c, r)))
+            {
+                for every in 1..4 {
+                    let emoji: Vec<_> = (0..count).map(|n| n % every == 0).collect();
+                    let Some(area) = strip(free(room), &emoji, dpi) else {
+                        continue;
+                    };
+                    assert!(area.width <= room);
+                    for active in [0, count / 2, count - 1] {
+                        let all = tabs(area.width, &emoji, active, dpi);
+                        assert!(all.iter().all(|t| t.width > 0), "{all:?}");
+                        assert!(all.windows(2).all(|t| t[0].left + t[0].width == t[1].left));
+                        let end = all.last().map(|t| t.left + t.width).unwrap();
+                        assert!(end <= plus(area.width, dpi).0, "{room} {all:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Also between emoji tabs and others. The only × that can appear under the pointer is the one on an
+    /// emoji tab that has just become active, and `is_early` covers that.
+    #[test]
+    fn a_click_beside_emoji_tabs_never_puts_another_cross_under_the_pointer() {
+        for dpi in [96, 144] {
+            for (count, room) in (2..14).flat_map(|c| (150..1900).step_by(50).map(move |r| (c, r)))
+            {
+                for every in 2..4 {
+                    let emoji: Vec<_> = (0..count).map(|n| n % every == 0).collect();
+                    let Some(area) = strip(free(room), &emoji, dpi) else {
+                        continue;
+                    };
+                    for old in 0..count {
+                        for (new, tab) in tabs(area.width, &emoji, old, dpi).iter().enumerate() {
+                            let end = tab.cross.map_or(tab.width, |(cross, _)| cross) - 1;
+                            for x in [tab.left, tab.left + end] {
+                                let second = spot_at(x, area.width, &emoji, new, dpi);
+                                let own = emoji[new] && second == Some(Spot::Cross(new));
+                                let other = matches!(second, Some(Spot::Cross(_)));
+                                assert!(own || !other, "{x} {count} {room} {old} {new} {second:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_active_emoji_tab_has_a_cross_and_not_at_once() {
+        let emoji = [true, true, false];
+        let width = strip(free(1600), &emoji, 96).unwrap().width;
+        let crosses = |active| -> Vec<bool> {
+            let all = tabs(width, &emoji, active, 96);
+            all.iter().map(|t| t.cross.is_some()).collect()
+        };
+        assert_eq!(crosses(0), [true, false, true]);
+        assert_eq!(crosses(1), [false, true, true]);
+        assert_eq!(crosses(2), [false, false, true]);
+        let ms = Duration::from_millis;
+        assert!(is_early(ms(0), ms(500)) && is_early(ms(500), ms(500)));
+        assert!(!is_early(ms(501), ms(500)));
     }
 }
