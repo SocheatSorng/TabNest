@@ -39,6 +39,9 @@ pub fn navigate(com: &Com, id: WindowId, folder: &str) -> Result<()> {
         .ok_or(E_INVALIDARG)?;
     let browser: IWebBrowser2 = browser.cast()?;
     let target = VARIANT::from(BSTR::from(folder));
-    // SAFETY: `target` outlives the call, and the optional arguments are left out.
-    unsafe { browser.Navigate2(&raw const target, None, None, None, None) }
+    // Explorer is another program, so "no value" must be an empty value, not a missing pointer.
+    let empty = VARIANT::default();
+    let none = Some(&raw const empty);
+    // SAFETY: `target` and `empty` outlive the call.
+    unsafe { browser.Navigate2(&raw const target, none, none, none, none) }
 }

@@ -25,6 +25,13 @@ Recovery comes before anything that changes a window, so no step can strand one.
 | 6 | Opened folders become tabs | A folder opened elsewhere joins the group, and the time it was visible on its own is measured |
 | 7 | Run the gate | Every target in the spec is measured on the release build and the results are recorded |
 
+Results so far (2026-12-29, real Explorer windows):
+
+- Task 2: the kit refused every window it didn't open, and left the others unchanged.
+- Task 3: two hidden windows came back after 5 of 5 crashes, after a normal end, and at the next start
+  when the guard was ended too. The gate repeats the crash 100 times.
+- Task 1: listing, opening and moving work. Changing folder and closing are still to be confirmed.
+
 Checkpoints with the owner: after task 3 (recovery works), after task 5 (a first look at the strip),
 and after task 7 (continue, change or stop).
 
