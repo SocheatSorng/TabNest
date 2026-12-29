@@ -38,7 +38,10 @@ Results so far (2026-12-29, real Explorer windows):
   | Hide | 161 ms | 193 ms | 197 ms | 60 of 60, up to 136 ms |
   | Stack | 45 ms | 46 ms | 162 ms | 1 of 60, 131 ms |
 
+  A second run of stacking alone: 45 ms, 47 ms and 47 ms, with no flash in 60 switches.
   Explorer has to redraw a hidden window from nothing. A stacked one is already drawn.
+- Task 4b: with two windows grouped, the taskbar shows one button for them. The second button came back
+  after 5 of 5 crashes, after a normal end, and at the next start when the guard was ended too.
 - Bringing a tab forward only works while TabNest has the user's last click or key. Otherwise Windows
   refuses, or brings another program forward. So TabNest gives the new tab the focus first.
 - The test windows ran in separate Explorer processes, because the tests started them. Windows opened
@@ -66,10 +69,11 @@ Windows closes however that process ends. Then it repairs the windows and exits.
 |---|---|---|
 | Alt+Tab and taskbar | Clean: one entry | Each tab may still show, needs extra work |
 | If both processes are killed | Tabs stay invisible until the next start | Windows are still there |
-| Moving the window | Only the active one moves | All must move, or catch up on switching |
+| Moving the window | Only the active one moves | All must move, or catch up on switching (task 5) |
 
 Hiding looked likely for the clean Alt+Tab, but it misses the 100 ms target and flashes every time (see
-the results above). Stacking is proposed. How its extra Alt+Tab entries are handled is the owner's choice.
+the results above). Stacking was chosen on 2026-12-29. Alt+Tab lists every tab: tidying
+that would mean changing the style of every inactive window.
 
 **No new dependencies.** Only more features of the `windows` crate already in use.
 

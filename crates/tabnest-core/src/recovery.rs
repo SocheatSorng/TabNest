@@ -1,4 +1,4 @@
-//! The record of windows `TabNest` may have hidden, kept on disk so they can always be brought back.
+//! The record of windows in `TabNest`'s care, kept on disk so they can always be put back to normal.
 //!
 //! A window is recorded before anything happens to it. The record holds numbers only, never
 //! folder names.

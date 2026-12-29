@@ -9,17 +9,20 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
 };
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, TreeScope_Children};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_NOREPEAT,
     RegisterHotKey, SendInput, UnregisterHotKey, VK_F24,
 };
 use windows::Win32::UI::Shell::IWebBrowser2;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GetAncestor, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_HOTKEY, WindowFromPoint,
+    FindWindowExW, GA_ROOT, GetAncestor, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_HOTKEY,
+    WindowFromPoint,
 };
-use windows::core::{BSTR, Interface, Result};
+use windows::core::{BSTR, Interface, Result, w};
 
 /// Asks a window to close, like clicking its ×.
 ///
@@ -167,5 +170,65 @@ pub fn screen_colours(x: i32, y: i32, width: i32, height: i32) -> Result<Vec<u32
         Ok(colours)
     } else {
         Err(E_FAIL.into())
+    }
+}
+
+/// How many Explorer windows the main taskbar shows, read the way a screen reader does.
+///
+/// # Errors
+/// If the taskbar can't be read.
+#[allow(
+    clippy::multiple_unsafe_ops_per_block,
+    reason = "a chain of COM calls has one shared safety argument"
+)]
+pub fn explorer_windows_on_taskbar(_com: &Com) -> Result<usize> {
+    let mut bar = None;
+    for class in [
+        w!("Shell_TrayWnd"),
+        w!("ReBarWindow32"),
+        w!("MSTaskSwWClass"),
+        w!("MSTaskListWClass"),
+    ] {
+        // SAFETY: plain window numbers and fixed text.
+        bar = Some(unsafe { FindWindowExW(bar, None, class, None) }?);
+    }
+    let bar = bar.ok_or(E_FAIL)?;
+    // SAFETY: `Com` proves COM is ready on this thread. All interfaces release themselves.
+    unsafe {
+        let reader: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)?;
+        let buttons = reader
+            .ElementFromHandle(bar)?
+            .FindAll(TreeScope_Children, &reader.CreateTrueCondition()?)?;
+        let mut count = 0;
+        for index in 0..buttons.Length()? {
+            let button = buttons.GetElement(index)?;
+            if String::from_utf16_lossy(&button.CurrentAutomationId()?)
+                == "Microsoft.Windows.Explorer"
+            {
+                count += running_windows(&String::from_utf16_lossy(&button.CurrentName()?));
+            }
+        }
+        Ok(count)
+    }
+}
+
+/// Reads "… - 2 running windows". A pinned button without windows says nothing about them.
+fn running_windows(name: &str) -> usize {
+    name.rsplit(" - ")
+        .next()
+        .filter(|end| end.contains("running window"))
+        .and_then(|end| end.split(' ').next()?.parse().ok())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::running_windows;
+
+    #[test]
+    fn taskbar_names_are_counted() {
+        assert_eq!(running_windows("File Explorer - 3 running windows"), 3);
+        assert_eq!(running_windows("My - folder - 1 running window"), 1);
+        assert_eq!(running_windows("File Explorer pinned"), 0);
     }
 }

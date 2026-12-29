@@ -1,5 +1,4 @@
-//! Hides and shows Explorer's windows. None of these calls wait for Explorer, so a stuck window
-//! can't freeze `TabNest`.
+//! Recognises Explorer's windows, and lines them up as tabs.
 
 use crate::explorer::{handle, is_explorer};
 use tabnest_core::explorer::WindowId;
@@ -9,9 +8,8 @@ use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, SW_SHOWNA,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
-    ShowWindowAsync,
+    GetWindowRect, GetWindowThreadProcessId, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SetForegroundWindow, SetWindowPos,
 };
 
 /// What tells this Explorer window from any other. `None` if it isn't an Explorer window.
@@ -60,34 +58,9 @@ pub fn still_exists(recorded: &Identity) -> bool {
     identity(recorded.window).as_ref() == Some(recorded)
 }
 
-#[must_use]
-pub fn is_visible(window: WindowId) -> bool {
-    // SAFETY: takes a plain window number. A stale one returns false.
-    unsafe { IsWindowVisible(handle(window)) }.as_bool()
-}
-
-/// Asks for the window to be hidden. Does nothing if it is no longer the same window.
-pub fn hide(recorded: &Identity) {
-    if still_exists(recorded) {
-        // SAFETY: only plain values are passed.
-        let _ = unsafe { ShowWindowAsync(handle(recorded.window), SW_HIDE) };
-    }
-}
-
-/// Asks for the window to be shown as it was: same size and place, without taking the focus.
-pub fn show(recorded: &Identity) {
-    if still_exists(recorded) {
-        // SAFETY: only plain values are passed.
-        let _ = unsafe { ShowWindowAsync(handle(recorded.window), SW_SHOWNA) };
-    }
-}
-
-/// Shows `new` in the same place as `old`, behind it, so it can draw itself unseen.
-/// It may land behind other programs' windows too, which is fine: `old` still covers its place.
-/// Wait until it [`is_visible`], because Explorer carries out requests later.
-///
-/// [`focus`] then reveals it.
-pub fn show_behind(new: &Identity, old: &Identity) {
+/// Puts `new` at the same place and size as `old`, behind it. Doesn't wait for Explorer, so a stuck
+/// window can't freeze `TabNest`.
+pub fn place_behind(new: &Identity, old: &Identity) {
     if !still_exists(new) || !still_exists(old) {
         return;
     }
@@ -97,7 +70,6 @@ pub fn show_behind(new: &Identity, old: &Identity) {
         return;
     }
     let (width, height) = (place.right - place.left, place.bottom - place.top);
-    let flags = SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_SHOWWINDOW;
     // SAFETY: only plain values are passed.
     let _ = unsafe {
         SetWindowPos(
@@ -107,13 +79,12 @@ pub fn show_behind(new: &Identity, old: &Identity) {
             place.top,
             width,
             height,
-            flags,
+            SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE,
         )
     };
 }
 
-/// Gives a window the focus and brings it to the front. Do this before hiding the window that has
-/// the focus, or Windows brings some other program forward instead.
+/// Gives a window the focus and brings it to the front.
 ///
 /// Returns false if Windows refuses, which it does unless the user's last click or key came to us.
 #[must_use]

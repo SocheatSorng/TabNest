@@ -124,30 +124,13 @@ fn press(shortcut: &Shortcut) {
     assert!(arrived, "the shortcut never arrived");
 }
 
-/// Keeps both windows shown, the active one in front.
-fn stack(new: &Identity, old: &Identity) {
-    draw_behind(new, old);
+fn switch(new: &Identity, old: &Identity) {
+    tabs::place_behind(new, old);
     assert!(tabs::focus(new), "Windows refused the focus");
-}
-
-fn draw_behind(new: &Identity, old: &Identity) {
-    tabs::show_behind(new, old);
-    let start = Instant::now();
-    while !tabs::is_visible(new.window) {
-        assert!(start.elapsed() < Duration::from_secs(2), "never shown");
-        std::thread::yield_now();
-    }
-}
-
-/// Keeps only the active window shown.
-fn hide(new: &Identity, old: &Identity) {
-    draw_behind(new, old);
-    assert!(tabs::focus(new), "Windows refused the focus");
-    tabs::hide(old);
 }
 
 #[test]
-fn hiding_and_stacking_compared() {
+fn switching_is_quick() {
     let com = Com::start().unwrap();
     let (first, second) = (
         TestWindow::open(&com).unwrap(),
@@ -164,7 +147,7 @@ fn hiding_and_stacking_compared() {
     // What each tab looks like when finished.
     let pictures = Tabs::new([0, 1].map(|i| {
         press(&shortcut);
-        hide(&tabs[i], &tabs[1 - i]);
+        switch(&tabs[i], &tabs[1 - i]);
         sleep(Duration::from_millis(1200));
         let front = window_at(400, 300);
         let other = front == tabs[1 - i].window;
@@ -175,19 +158,13 @@ fn hiding_and_stacking_compared() {
         look()
     }));
 
-    let run = |switch: fn(&Identity, &Identity)| -> Vec<Timing> {
-        // The second tab is in front at the start, and again after an even number of switches.
-        (0..SWITCHES)
-            .map(|n| {
-                let (new, old) = (n % 2, 1 - n % 2);
-                press(&shortcut);
-                time(&pictures, new, || switch(&tabs[new], &tabs[old]))
-            })
-            .collect()
-    };
-    let hiding = run(hide);
-    report("hiding", &hiding);
-    let stacking = run(stack);
-    report("stacking", &stacking);
-    tabs.iter().for_each(tabs::show);
+    // The second tab is in front at the start, and again after an even number of switches.
+    let timings: Vec<_> = (0..SWITCHES)
+        .map(|n| {
+            let (new, old) = (n % 2, 1 - n % 2);
+            press(&shortcut);
+            time(&pictures, new, || switch(&tabs[new], &tabs[old]))
+        })
+        .collect();
+    report("switching", &timings);
 }

@@ -1,6 +1,7 @@
 //! A stand-in for `TabNest` that the desktop tests can crash. It runs the real session code.
 //!
-//! `test-host <data folder> <window number>...` hides those windows and waits to be ended.
+//! `test-host <data folder> <active window> <other windows>...` groups those windows, so that only
+//! the active one has a taskbar button, and waits to be ended.
 #![forbid(unsafe_code)]
 
 use std::io::{self, Read};
@@ -19,10 +20,10 @@ fn main() -> io::Result<()> {
 
 fn run(folder: &Path, windows: &[String]) -> io::Result<()> {
     let mut session = Session::start(folder)?;
-    for window in windows {
+    for (n, window) in windows.iter().enumerate() {
         let window = WindowId(window.parse().map_err(io::Error::other)?);
         session.adopt(window)?;
-        session.hide(window)?;
+        session.set_button(window, n == 0)?;
     }
     // The test reads this line to learn that everything is set up, and which guard is ours.
     println!("{}", session.guard_process());

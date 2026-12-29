@@ -40,9 +40,10 @@ kept in one crate.
 - **Reading a tab's folder:** the Shell's own list of open windows (`IShellWindows`).
 - **Shortcuts:** `RegisterHotKey`, registered only while a tabbed Explorer window is in front. There is
   no keyboard hook, so TabNest never sees other typing.
-- **Inactive tabs:** phase 1 compares two ways and keeps the more reliable one:
-  - hide the inactive windows, or
-  - stack them behind the active one and remove their taskbar buttons.
+- **Inactive tabs:** stay open, stacked behind the active one at the same place and size. Hiding them
+  instead was measured and rejected: Explorer redraws a hidden window from nothing, which took 193 ms
+  and flashed on every switch, against 46 ms for stacking (see the [phase 1 plan](phase1-plan.md)).
+  Alt+Tab lists every tab (the owner's choice, 2026-12-29). The taskbar shows one button per group.
 - **Crash safety:** TabNest records which windows it changed and how they were before. A small guard
   process waits on the main one and restores every window if it ends for any reason. The next start
   also repairs anything left over.

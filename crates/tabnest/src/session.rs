@@ -1,6 +1,7 @@
-//! Looks after the windows in `TabNest`'s care, and gives every one back however `TabNest` ends.
+//! Looks after the windows in `TabNest`'s care, and gives every one its taskbar button back however
+//! `TabNest` ends. The windows themselves always stay open and on the screen.
 //!
-//! - Ends normally: `Session` brings the windows back when dropped.
+//! - Ends normally: `Session` puts the buttons back when dropped.
 //! - Crashes or is force-ended: the guard process does it.
 //! - Both are ended: the next start does it.
 
@@ -12,18 +13,18 @@ use std::time::{Duration, Instant};
 use tabnest_core::explorer::WindowId;
 use tabnest_core::recovery::Record;
 use tabnest_win::tabs;
+use tabnest_win::taskbar::Taskbar;
 
 /// First argument that starts the program as the guard. The second is the data folder.
 pub const GUARD: &str = "--guard";
 
-/// How long to wait for Explorer to show its windows again.
-const SHOW_LIMIT: Duration = Duration::from_secs(3);
-/// How long to wait for a guard that is still repairing. Longer than [`SHOW_LIMIT`].
+/// How long to wait for a guard that is still repairing.
 const LOCK_LIMIT: Duration = Duration::from_secs(5);
 
 pub struct Session {
     folder: PathBuf,
     record: Record,
+    taskbar: Taskbar,
     guard: Child,
     /// Held while running, so two copies never share one record.
     _lock: File,
@@ -38,16 +39,18 @@ impl Session {
         fs::create_dir_all(folder)?;
         let lock = lock(folder)?;
         let mut record = Record::load(folder);
-        repair(&mut record)?;
+        let taskbar = Taskbar::connect().map_err(io::Error::other)?;
+        repair(&mut record, &taskbar)?;
         Ok(Self {
             folder: folder.to_path_buf(),
             record,
+            taskbar,
             guard: start_guard(folder)?,
             _lock: lock,
         })
     }
 
-    /// Takes a window into care. It must be recorded, and guarded, before it can be hidden.
+    /// Takes a window into care. It must be recorded, and guarded, before its button can go.
     ///
     /// # Errors
     /// If it isn't an Explorer window, or can't be recorded or guarded.
@@ -57,24 +60,24 @@ impl Session {
         self.record.add(identity)
     }
 
-    /// Hides a window in care.
+    /// Gives a window in care its taskbar button, or takes it away.
     ///
     /// # Errors
-    /// If the window was never adopted.
-    pub fn hide(&self, window: WindowId) -> io::Result<()> {
-        let identity = self.record.find(window).ok_or(io::ErrorKind::NotFound)?;
-        tabs::hide(&identity);
-        Ok(())
-    }
-
-    /// Shows a window in care.
-    ///
-    /// # Errors
-    /// If the window was never adopted.
-    pub fn show(&self, window: WindowId) -> io::Result<()> {
-        let identity = self.record.find(window).ok_or(io::ErrorKind::NotFound)?;
-        tabs::show(&identity);
-        Ok(())
+    /// If the window was never adopted or is gone, or the taskbar can't be reached.
+    pub fn set_button(&self, window: WindowId, shown: bool) -> io::Result<()> {
+        let known = self
+            .record
+            .find(window)
+            .is_some_and(|i| tabs::still_exists(&i));
+        if !known {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let done = if shown {
+            self.taskbar.add(window)
+        } else {
+            self.taskbar.remove(window)
+        };
+        done.map_err(io::Error::other)
     }
 
     /// Starts a new guard if the old one was ended. Call this now and then.
@@ -96,7 +99,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = repair(&mut self.record);
+        let _ = repair(&mut self.record, &self.taskbar);
         // The guard's pipe closes next. It finds the record empty, or finishes the job.
     }
 }
@@ -113,7 +116,7 @@ fn start_guard(folder: &Path) -> io::Result<Child> {
         .spawn()
 }
 
-/// The guard process: waits for `TabNest` to end, brings its windows back, and stops.
+/// The guard process: waits for `TabNest` to end, puts the buttons back, and stops.
 ///
 /// # Errors
 /// If a new copy of `TabNest` is already running, which has then done the repair itself.
@@ -123,7 +126,8 @@ pub fn guard(folder: &Path) -> io::Result<()> {
     // Nothing is ever sent. A read only returns when the other end is gone.
     while matches!(pipe.read(&mut byte), Ok(1)) {}
     let _lock = lock(folder)?;
-    repair(&mut Record::load(folder))
+    let taskbar = Taskbar::connect().map_err(io::Error::other)?;
+    repair(&mut Record::load(folder), &taskbar)
 }
 
 fn lock(folder: &Path) -> io::Result<File> {
@@ -140,16 +144,8 @@ fn lock(folder: &Path) -> io::Result<File> {
     }
 }
 
-/// Shows every recorded window that still exists. Any that Explorer hasn't shown in time stays
-/// recorded, so the next start tries again.
-fn repair(record: &mut Record) -> io::Result<()> {
-    for identity in record.windows() {
-        tabs::show(identity);
-    }
-    let waiting = |i: &_| tabs::still_exists(i) && !tabs::is_visible(i.window);
-    let start = Instant::now();
-    while record.windows().iter().any(waiting) && start.elapsed() < SHOW_LIMIT {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    record.retain(waiting)
+/// Puts back the button of every recorded window that still exists. If the taskbar can't be reached,
+/// the window stays recorded and the next start tries again.
+fn repair(record: &mut Record, taskbar: &Taskbar) -> io::Result<()> {
+    record.retain(|i| tabs::still_exists(i) && taskbar.add(i.window).is_err())
 }
