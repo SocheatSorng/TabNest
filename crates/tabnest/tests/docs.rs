@@ -31,6 +31,17 @@ fn links_between_docs_work() {
 
 #[test]
 fn commands_in_the_guides_exist() {
+    let manifests: Vec<String> = repo_files()
+        .into_iter()
+        .filter(|f| f.ends_with("/Cargo.toml"))
+        .collect();
+    // The folder of the package with this name.
+    let find = |name: &str| {
+        let line = format!("name = \"{name}\"");
+        let is_it = |f: &&String| read(f).lines().take(2).any(|l| l == line);
+        let manifest = manifests.iter().find(is_it)?;
+        manifest.strip_suffix("/Cargo.toml").map(str::to_owned)
+    };
     for file in ["README.md", "CLAUDE.md"] {
         let text = read(file);
         assert!(text.contains("build.ps1"), "{file}");
@@ -39,14 +50,18 @@ fn commands_in_the_guides_exist() {
             let mut its_crate = None;
             for part in line.split(" -p ").skip(1) {
                 let name = word(part);
-                let manifest = root().join("crates").join(&name).join("Cargo.toml");
-                assert!(manifest.exists(), "{file} names the crate {name}");
-                its_crate = Some(name);
+                its_crate = find(&name);
+                assert!(its_crate.is_some(), "{file} names the crate {name}");
+                for feature in line.split("--features ").skip(1).map(word) {
+                    let manifest = read(&format!("{}/Cargo.toml", its_crate.as_ref().unwrap()));
+                    let known = manifest.contains(&format!("\n{feature} = ["));
+                    assert!(known, "{file} names the feature {feature}");
+                }
             }
             for part in line.split(" --test ").skip(1) {
                 let name = word(part);
                 let its_crate = its_crate.as_deref().expect("a test needs its crate");
-                let source = root().join(format!("crates/{its_crate}/tests/{name}.rs"));
+                let source = root().join(format!("{its_crate}/tests/{name}.rs"));
                 assert!(source.exists(), "{file} names the test {name}");
             }
         }
