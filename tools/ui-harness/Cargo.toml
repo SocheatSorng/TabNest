@@ -1,0 +1,25 @@
+[package]
+name = "tabnest-ui-harness"
+description = "Draws the real tab strip with fake tabs into pictures, to check how it looks."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Off by default, so building the whole workspace never adds the test hooks to the program.
+pictures = ["dep:tabnest-core", "dep:tabnest-win", "tabnest-win/test-hooks"]
+
+[dependencies]
+tabnest-core = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+tabnest-win = { workspace = true, optional = true }
+
+[[bin]]
+name = "tabnest-ui-harness"
+required-features = ["pictures"]
+
+[lints]
+workspace = true

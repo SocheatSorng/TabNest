@@ -15,6 +15,8 @@ Intent: [docs/intent/explorer-tabs.md](docs/intent/explorer-tabs.md). Spec and p
   `cargo test -p tabnest-e2e --features desktop -- --test-threads=1`
 - The 20-tab test, only with the owner's yes each time:
   `cargo test -p tabnest-e2e --features desktop --test strip -- --ignored`
+- Pictures of the strip with fake tabs, in `tools/ui-harness/out/`:
+  `cargo run -p tabnest-ui-harness --features pictures`
 - Dependency audit: `cargo deny check`
 - Everything, plus a release exe: `./build.ps1`
 - Hooks: `pre-commit run --all-files`

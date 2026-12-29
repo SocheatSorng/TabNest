@@ -348,7 +348,7 @@ fn everything_stays_lined_up() {
     a.close().unwrap();
     soon("the next tab takes over", || host.strip_is_on(b.id));
     host.choose(&shortcut, 5, 'q');
-    assert!(host.0.wait().unwrap().success());
+    assert_eq!(host.0.wait().unwrap().code(), Some(0));
     soon("the rest in their old places", || {
         [b, c].map(|w| tabs::place(w.id).unwrap()) == [old[1], old[2]]
     });

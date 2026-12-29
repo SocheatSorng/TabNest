@@ -141,6 +141,12 @@ pub fn is_roomy(tab_width: i32, dpi: i32) -> bool {
     tab_width >= scaled(WITH_CROSS, dpi)
 }
 
+/// Whether a tab has room for a folder icon and still enough of its name.
+#[must_use]
+pub fn has_icon(tab_width: i32, dpi: i32) -> bool {
+    tab_width >= scaled(ACTIVE_TAB, dpi)
+}
+
 /// The left edge and width of the **+**.
 #[must_use]
 pub fn plus(strip_width: i32, dpi: i32) -> (i32, i32) {

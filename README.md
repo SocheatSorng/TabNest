@@ -3,8 +3,7 @@
 Windows 11-style tabs for the real Windows 10 File Explorer.
 
 **Status: early development.** Tabs open, close, switch and can be dragged, and folders you open become
-tabs. The look is still rough, and settings and an installer are missing. The plan is in the
-[spec](docs/spec.md).
+tabs. Settings and an installer are missing. The plan is in the [spec](docs/spec.md).
 
 ## What it will do
 
@@ -45,8 +44,10 @@ There is no installer yet. It comes in phase 4.
 | Bring a tab back | Drag it into the other strip |
 | Stop TabNest | Right-click a tab, then **Quit TabNest**, or press Ctrl+C in the terminal |
 
-With many tabs, only the active one shows its whole name, and the **×** disappears. Use a middle-click,
-Ctrl+W or the right-click menu to close one then.
+With many tabs, only the active one stays easy to read, and the **×** disappears. Point at a tab to see
+its whole name. Use a middle-click, Ctrl+W or the right-click menu to close one then.
+
+The tabs follow the light, dark and high contrast settings of Windows.
 
 A folder you open joins the window with tabs that you used last.
 

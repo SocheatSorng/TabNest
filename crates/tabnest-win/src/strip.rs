@@ -1,32 +1,38 @@
-//! The rough tab strip: a small window of our own that lies over Explorer's title bar. It never
+//! The tab strip: a small window of our own that lies over Explorer's title bar. It never
 //! takes the focus, and only ever sees clicks on itself.
 
 use crate::explorer::handle;
+use crate::ghost::Ghost;
+use crate::look::{Canvas, Scene};
 use crate::shortcuts::{ESCAPE, Shortcuts, asked, claim_escape};
-use std::cell::RefCell;
+use crate::theme::Palette;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::OnceLock;
 use tabnest_core::explorer::WindowId;
 use tabnest_core::group::Pick;
 use tabnest_core::layout::{Area, Spot, is_roomy, plus, scaled, spot_at, tabs};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CreateFontW,
-    CreateSolidBrush, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FillRect,
-    HDC, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT,
+    BeginPaint, BitBlt, ClientToScreen, CreateSolidBrush, DRAW_TEXT_FORMAT, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW,
+    EndPaint, FillRect, HDC, InvalidateRect, PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode,
+    SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow,
     GetSystemMetrics, GetWindow, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
-    IsWindowVisible, LoadCursorW, MA_NOACTIVATE, RegisterClassW, RegisterWindowMessageW, SM_CXDRAG,
-    SM_CYDRAG, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
+    IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, RegisterClassW, RegisterWindowMessageW,
+    SM_CXDRAG, SM_CYDRAG, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_HOTKEY,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER,
     WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
@@ -38,16 +44,13 @@ pub const CLASS: PCWSTR = w!("TabNestStrip");
 #[cfg(feature = "test-hooks")]
 pub(crate) const COUNT_TABS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
 
-const BACK: COLORREF = COLORREF(0x00D8_D8D8);
-/// The lines between tabs.
-const LINE: COLORREF = COLORREF(0x00B0_B0B0);
-const ACTIVE: COLORREF = COLORREF(0x00FF_FFFF);
 /// In a mouse message: the left button is down.
 pub(crate) const LEFT_HELD: usize = 1;
 
-/// Windows 10's usual blue, for the line where a dragged tab lands.
-const MARK: COLORREF = COLORREF(0x00D4_7800);
-const TEXT: COLORREF = COLORREF(0x0020_2020);
+/// The timer that shows a tab's whole name.
+const NAME_TIMER: usize = 1;
+/// How long the pointer rests on a tab before its whole name shows. Windows' own labels do the same.
+const NAME_AFTER_MS: u32 = 500;
 
 /// What the user asked for. It names the window that was drawn there, never a position, so a tab that
 /// closes meanwhile can't shift a click onto its neighbour.
@@ -93,6 +96,10 @@ struct Shared {
     held: Option<Held>,
     /// Where to draw the line that shows where a dragged tab lands.
     mark: Option<i32>,
+    /// What the pointer is on.
+    hover: Option<Spot>,
+    /// The label with the whole name of the tab that is pointed at.
+    label: Option<Ghost>,
 }
 
 /// A tab with the left button held down on it.
@@ -105,6 +112,36 @@ struct Held {
 }
 
 impl Shared {
+    fn scene(&self, palette: Palette) -> Scene {
+        let pressed = |spot: Spot| match spot {
+            Spot::Plus => self.pressed == Some(Ask::New),
+            Spot::Cross(index) => self
+                .pressed
+                .is_some_and(|ask| self.window(index).map(Ask::Close) == Some(ask)),
+            Spot::Tab(_) => false,
+        };
+        Scene {
+            view: self.view.clone(),
+            width: self.width,
+            height: self.height,
+            hover: self.hover,
+            pressed: self.hover.filter(|spot| pressed(*spot)),
+            mark: self.mark,
+            palette,
+        }
+    }
+
+    /// The pointer is on something else now. Returns whether the picture changes, and whether it came
+    /// to another tab.
+    fn point_at(&mut self, spot: Option<Spot>) -> (bool, bool) {
+        let tab = |spot| match spot {
+            Some(Spot::Tab(index) | Spot::Cross(index)) => Some(index),
+            _ => None,
+        };
+        let before = std::mem::replace(&mut self.hover, spot);
+        (before != spot, tab(before) != tab(spot))
+    }
+
     fn spot(&self, point: LPARAM) -> Option<Spot> {
         let (x, y) = position(point);
         let inside = (0..self.height).contains(&y);
@@ -200,6 +237,8 @@ fn position(point: LPARAM) -> (i32, i32) {
 thread_local! {
     /// Each strip's own state, by its window number.
     static SHARED: RefCell<HashMap<isize, Shared>> = RefCell::default();
+    /// The user's colours, until Windows says they changed.
+    static PALETTE: Cell<Option<Palette>> = const { Cell::new(None) };
 }
 
 /// Reads or changes one strip's state. A strip that is just being made or has gone has none.
@@ -269,7 +308,8 @@ impl Strip {
     #[must_use]
     pub fn show(&self, area: Area, view: &View, explorer: WindowId) -> bool {
         let changed = with(self.window, |shared| {
-            let changed = shared.view != *view || shared.width != area.width;
+            let changed =
+                shared.view != *view || (shared.width, shared.height) != (area.width, area.height);
             shared.view.clone_from(view);
             (shared.width, shared.height) = (area.width, area.height);
             changed
@@ -332,6 +372,7 @@ impl Strip {
     }
 
     pub fn hide(&self) {
+        point_at(self.window, None);
         // SAFETY: our own live window.
         let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
     }
@@ -414,15 +455,31 @@ pub(crate) fn taskbar_message() -> u32 {
 impl Drop for Strip {
     fn drop(&mut self) {
         self.shortcuts.release();
+        hide_name(self.window);
         // SAFETY: our own window, destroyed once on the thread that made it.
         let _ = unsafe { DestroyWindow(self.window) };
-        SHARED.with_borrow_mut(|all| all.remove(&(self.window.0 as isize)));
+        let last = SHARED.with_borrow_mut(|all| {
+            all.remove(&(self.window.0 as isize));
+            all.is_empty()
+        });
+        if last {
+            // At the very end of the program Windows has already unloaded Direct2D, and letting go of it
+            // then is a crash.
+            crate::look::forget();
+        }
     }
 }
 
 extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
         WM_PAINT => paint(window),
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+            PALETTE.set(None);
+            crate::look::forget();
+            repaint(window);
+        }
+        WM_MOUSELEAVE => point_at(window, None),
+        WM_TIMER if w.0 == NAME_TIMER => show_name(window),
         WM_MOUSEACTIVATE => return LRESULT(isize::try_from(MA_NOACTIVATE).unwrap_or_default()),
         WM_LBUTTONDOWN => {
             press(window, |shared| shared.left(l));
@@ -430,9 +487,14 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
             with(window, |shared| shared.hold(l, from));
         }
         // The button went up without a word to us, for example while a prompt covered the screen.
-        WM_MOUSEMOVE if w.0 & LEFT_HELD == 0 => end_drag(window, None),
+        WM_MOUSEMOVE if w.0 & LEFT_HELD == 0 => {
+            end_drag(window, None);
+            let spot = with(window, |shared| shared.spot(l));
+            point_at(window, spot);
+        }
         WM_MOUSEMOVE => {
             let at = on_screen(window, l);
+            hide_name(window);
             if with(window, |shared| shared.moved(at, drag_distance())) {
                 claim_escape(window, true);
             }
@@ -481,6 +543,82 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
     LRESULT(0)
 }
 
+fn repaint(window: HWND) {
+    // SAFETY: our own window.
+    let _ = unsafe { InvalidateRect(Some(window), None, false) };
+}
+
+/// Lights up what the pointer is on, and starts waiting to show a tab's whole name.
+fn point_at(window: HWND, spot: Option<Spot>) {
+    let (changed, other_tab) = with(window, |shared| shared.point_at(spot));
+    if changed {
+        repaint(window);
+    }
+    if other_tab {
+        hide_name(window);
+        if matches!(spot, Some(Spot::Tab(_) | Spot::Cross(_))) {
+            // SAFETY: our own live window. Starting it again restarts the wait.
+            unsafe { SetTimer(Some(window), NAME_TIMER, NAME_AFTER_MS, None) };
+        }
+    }
+    if changed && spot.is_some() {
+        let mut watch = TRACKMOUSEEVENT {
+            cbSize: u32::try_from(size_of::<TRACKMOUSEEVENT>()).unwrap_or_default(),
+            dwFlags: TME_LEAVE,
+            hwndTrack: window,
+            dwHoverTime: 0,
+        };
+        // SAFETY: `watch` is live and states its own size. It only reports on our own window.
+        let _ = unsafe { TrackMouseEvent(&raw mut watch) };
+    }
+}
+
+fn show_name(window: HWND) {
+    stop_name_timer(window);
+    let found = with(window, |shared| {
+        let Some(Spot::Tab(index) | Spot::Cross(index)) = shared.hover else {
+            return None;
+        };
+        let view = &shared.view;
+        let left = tabs(shared.width, view.tabs.len(), view.active, view.dpi)
+            .get(index)?
+            .left;
+        let (_, name) = view.tabs.get(index)?;
+        Some((name.clone(), left, shared.height, view.dpi))
+    });
+    let Some((name, left, height, dpi)) = found.filter(|(name, ..)| !name.is_empty()) else {
+        return;
+    };
+    let mut corner = POINT { x: left, y: height };
+    // SAFETY: our own live window and a live point.
+    let _ = unsafe { ClientToScreen(window, &raw mut corner) };
+    // Made while nothing is borrowed, because Windows sends messages meanwhile.
+    if let Ok(label) = Ghost::whole_name(&name, dpi) {
+        label.show(corner.x, corner.y + scaled(4, dpi));
+        let before = with(window, |shared| shared.label.replace(label));
+        drop(before);
+    }
+}
+
+fn hide_name(window: HWND) {
+    stop_name_timer(window);
+    let label = with(window, |shared| shared.label.take());
+    drop(label);
+}
+
+fn stop_name_timer(window: HWND) {
+    // SAFETY: our own window. It fails harmlessly if the timer isn't running.
+    let _ = unsafe { KillTimer(Some(window), NAME_TIMER) };
+}
+
+fn palette() -> Palette {
+    PALETTE.get().unwrap_or_else(|| {
+        let palette = crate::theme::current();
+        PALETTE.set(Some(palette));
+        palette
+    })
+}
+
 fn end_drag(window: HWND, drop_at: Option<(i32, i32)>) {
     if with(window, |shared| shared.end_drag(drop_at)) {
         claim_escape(window, false);
@@ -519,10 +657,12 @@ fn press(window: HWND, find: impl Fn(&Shared) -> Option<Ask>) {
     // SAFETY: our own live window. It then also hears when the button is let go outside it. This and
     // ReleaseCapture call `on_message` again, so nothing may be borrowed here.
     unsafe { SetCapture(window) };
+    hide_name(window);
     with(window, |shared| match find(shared) {
         Some(show @ Ask::Show(_)) => shared.asks.push(show),
         other => shared.pressed = other,
     });
+    repaint(window);
 }
 
 fn let_go(window: HWND, find: impl Fn(&Shared) -> Option<Ask>) {
@@ -532,6 +672,7 @@ fn let_go(window: HWND, find: impl Fn(&Shared) -> Option<Ask>) {
             shared.asks.extend(pressed);
         }
     });
+    repaint(window);
     // SAFETY: takes nothing. It fails harmlessly if nothing was captured.
     let _ = unsafe { ReleaseCapture() };
 }
@@ -540,42 +681,49 @@ fn paint(window: HWND) {
     let mut job = PAINTSTRUCT::default();
     // SAFETY: called for WM_PAINT on our own window, and `job` is live until EndPaint.
     let canvas = unsafe { BeginPaint(window, &raw mut job) };
-    with(window, |shared| draw(canvas, shared, job.rcPaint.bottom));
+    let palette = palette();
+    // Drawn while nothing is borrowed, because loading the icon calls into Windows.
+    if let Some(scene) = with(window, |shared| Some(shared.scene(palette))) {
+        let drawn = render(&scene).and_then(|picture| {
+            let (width, height) = (scene.width, scene.height);
+            // SAFETY: both canvases are live.
+            unsafe { BitBlt(canvas, 0, 0, width, height, Some(picture.dc), 0, 0, SRCCOPY) }
+        });
+        if drawn.is_err() {
+            simple(canvas, &scene);
+        }
+    }
     // SAFETY: ends the BeginPaint above.
     let _ = unsafe { EndPaint(window, &raw const job) };
+}
+
+/// The strip as a picture. Without Direct2D it looks simpler, but it works the same.
+pub(crate) fn render(scene: &Scene) -> Result<Canvas> {
+    let picture = Canvas::new(scene.width, scene.height)?;
+    if crate::look::draw(&picture, scene).is_err() {
+        simple(picture.dc, scene);
+    }
+    Ok(picture)
 }
 
 #[allow(
     clippy::multiple_unsafe_ops_per_block,
     reason = "one drawing sequence with one shared safety argument"
 )]
-fn draw(canvas: HDC, shared: &Shared, height: i32) {
-    let view = &shared.view;
+fn simple(canvas: HDC, scene: &Scene) {
+    let (view, colours, height) = (&scene.view, &scene.palette, scene.height);
     let gap = scaled(1, view.dpi);
     // SAFETY: `canvas` is live for the whole call. Every brush and the font are deleted once, after
     // their last use, and each text buffer outlives its drawing call.
     unsafe {
-        let (back, active) = (CreateSolidBrush(BACK), CreateSolidBrush(ACTIVE));
-        let line = CreateSolidBrush(LINE);
-        let font = CreateFontW(
-            -scaled(12, view.dpi),
-            0,
-            0,
-            0,
-            FW_NORMAL.0.cast_signed(),
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            0,
-            w!("Segoe UI"),
+        let (back, active) = (
+            CreateSolidBrush(colours.back.gdi()),
+            CreateSolidBrush(colours.active.gdi()),
         );
+        let line = CreateSolidBrush(colours.line.gdi());
+        let font = crate::ghost::font(view.dpi);
         let old_font = SelectObject(canvas, font.into());
         SetBkMode(canvas, TRANSPARENT);
-        SetTextColor(canvas, TEXT);
         let write = |text: &str, mut area: RECT, place: DRAW_TEXT_FORMAT| {
             let mut text: Vec<u16> = text.encode_utf16().collect();
             // An empty list points nowhere, and Windows reads it all the same, which is a crash.
@@ -584,7 +732,7 @@ fn draw(canvas: HDC, shared: &Shared, height: i32) {
                 DrawTextW(canvas, &mut text, &raw mut area, style);
             }
         };
-        let places = tabs(shared.width, view.tabs.len(), view.active, view.dpi);
+        let places = tabs(scene.width, view.tabs.len(), view.active, view.dpi);
         for (index, ((_, name), tab)) in view.tabs.iter().zip(places).enumerate() {
             let (left, width) = (tab.left, tab.width);
             let mut box_ = RECT {
@@ -593,7 +741,12 @@ fn draw(canvas: HDC, shared: &Shared, height: i32) {
                 right: left + width - gap,
                 bottom: height,
             };
-            let brush = if index == view.active { active } else { back };
+            let (brush, ink) = if index == view.active {
+                (active, colours.active_text)
+            } else {
+                (back, colours.text)
+            };
+            SetTextColor(canvas, ink.gdi());
             FillRect(canvas, &raw const box_, brush);
             let end = RECT {
                 left: box_.right,
@@ -622,7 +775,7 @@ fn draw(canvas: HDC, shared: &Shared, height: i32) {
             box_.left += margin;
             write(name, box_, end);
         }
-        let (left, width) = plus(shared.width, view.dpi);
+        let (left, width) = plus(scene.width, view.dpi);
         let area = RECT {
             left,
             top: 0,
@@ -630,16 +783,17 @@ fn draw(canvas: HDC, shared: &Shared, height: i32) {
             bottom: height,
         };
         FillRect(canvas, &raw const area, back);
+        SetTextColor(canvas, colours.text.gdi());
         write("+", area, DT_CENTER);
-        if let Some(at) = shared.mark {
+        if let Some(at) = scene.mark {
             let thick = scaled(3, view.dpi);
-            let left = (at - thick / 2).clamp(0, (shared.width - thick).max(0));
+            let left = (at - thick / 2).clamp(0, (scene.width - thick).max(0));
             let area = RECT {
                 left,
                 right: left + thick,
                 ..area
             };
-            let brush = CreateSolidBrush(MARK);
+            let brush = CreateSolidBrush(colours.mark.gdi());
             FillRect(canvas, &raw const area, brush);
             let _ = DeleteObject(brush.into());
         }
@@ -654,9 +808,7 @@ fn draw(canvas: HDC, shared: &Shared, height: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, GetDC, GetPixel, ReleaseDC,
-    };
+    use crate::theme::LIGHT;
 
     const A: WindowId = WindowId(11);
     const B: WindowId = WindowId(22);
@@ -718,51 +870,54 @@ mod tests {
         for (_, name) in &mut strip.view.tabs {
             name.clear();
         }
-        // SAFETY: makes a canvas in memory, which is deleted once below.
-        let canvas = unsafe { CreateCompatibleDC(None) };
+        let scene = strip.scene(LIGHT);
         for _ in 0..50 {
-            draw(canvas, &strip, 30);
+            let picture = render(&scene).unwrap();
+            simple(picture.dc, &scene);
         }
-        // SAFETY: made above, and not used again.
-        assert!(unsafe { DeleteDC(canvas) }.as_bool());
     }
 
     /// The lines between tabs used to keep bits of old names when the tabs shifted.
     #[test]
-    #[allow(
-        clippy::multiple_unsafe_ops_per_block,
-        reason = "one drawing sequence with one shared safety argument"
-    )]
     fn drawing_leaves_nothing_of_the_old_picture() {
-        const OLD: COLORREF = COLORREF(0x0000_00FF);
+        const OLD: u32 = 0x00FF_0000;
         let mut strip = strip();
         strip.view.tabs = vec![(A, "a".into()); 20];
-        // SAFETY: every handle made here is let go once at the end, after its last use.
-        let left = unsafe {
-            let screen = GetDC(None);
-            let canvas = CreateCompatibleDC(Some(screen));
-            let bitmap = CreateCompatibleBitmap(screen, strip.width, 30);
-            let previous = SelectObject(canvas, bitmap.into());
-            let red = CreateSolidBrush(OLD);
+        let scene = strip.scene(LIGHT);
+        let new = |canvas: &Canvas| crate::look::draw(canvas, &scene).unwrap();
+        let old = |canvas: &Canvas| simple(canvas.dc, &scene);
+        for draw in [&new as &dyn Fn(&Canvas), &old] {
+            let canvas = Canvas::new(scene.width, scene.height).unwrap();
             let all = RECT {
                 left: 0,
                 top: 0,
-                right: strip.width,
-                bottom: 30,
+                right: scene.width,
+                bottom: scene.height,
             };
-            FillRect(canvas, &raw const all, red);
-            draw(canvas, &strip, 30);
-            let left: Vec<_> = (0..strip.width)
-                .filter(|x| GetPixel(canvas, *x, 1) == OLD)
-                .collect();
-            SelectObject(canvas, previous);
-            let _ = DeleteObject(red.into());
-            let _ = DeleteObject(bitmap.into());
-            let _ = DeleteDC(canvas);
-            ReleaseDC(None, screen);
-            left
-        };
-        assert_eq!(left, [], "old pixels");
+            // SAFETY: made here, and deleted once below.
+            let red = unsafe { CreateSolidBrush(crate::theme::Colour(OLD).gdi()) };
+            // SAFETY: the canvas and the brush are live.
+            unsafe { FillRect(canvas.dc, &raw const all, red) };
+            draw(&canvas);
+            // SAFETY: made above, and not used again.
+            assert!(unsafe { DeleteObject(red.into()) }.as_bool());
+            assert!(!canvas.pixels().contains(&OLD), "old pixels");
+        }
+    }
+
+    #[test]
+    fn pointing_lights_up_one_thing_and_names_one_tab() {
+        let mut strip = strip();
+        assert_eq!(strip.point_at(Some(Spot::Tab(0))), (true, true));
+        assert_eq!(strip.point_at(Some(Spot::Tab(0))), (false, false));
+        assert_eq!(strip.point_at(Some(Spot::Cross(0))), (true, false));
+        // Held down, it only looks pressed while the pointer is still on it.
+        strip.pressed = Some(Ask::Close(A));
+        assert_eq!(strip.scene(LIGHT).pressed, Some(Spot::Cross(0)));
+        assert_eq!(strip.point_at(Some(Spot::Cross(1))), (true, true));
+        assert_eq!(strip.scene(LIGHT).pressed, None);
+        assert_eq!(strip.point_at(Some(Spot::Plus)), (true, true));
+        assert_eq!(strip.point_at(None), (true, false));
     }
 
     #[test]

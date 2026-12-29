@@ -7,6 +7,7 @@ pub mod events;
 pub mod explorer;
 pub mod ghost;
 pub mod launch;
+pub mod look;
 mod menu;
 mod shortcuts;
 pub mod strip;
@@ -14,6 +15,7 @@ pub mod tabs;
 pub mod taskbar;
 #[cfg(feature = "test-hooks")]
 pub mod test_hooks;
+pub mod theme;
 pub mod titlebar;
 pub mod version;
 

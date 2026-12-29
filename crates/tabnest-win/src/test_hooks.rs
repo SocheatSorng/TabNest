@@ -336,6 +336,26 @@ pub fn tab_order(strip: WindowId) -> Vec<WindowId> {
     order.map(|tab| WindowId(tab.cast_signed())).collect()
 }
 
+/// The strip's pixels as 0xRRGGBB, drawn without a window.
+///
+/// # Errors
+/// If Windows has no memory for the picture.
+pub fn strip_picture(scene: &crate::look::Scene) -> Result<Vec<u32>> {
+    crate::strip::render(scene).map(|picture| picture.pixels())
+}
+
+/// The label with a tab's whole name, drawn without a window: its width, and its pixels.
+///
+/// # Errors
+/// If Windows has no memory for the picture.
+pub fn label_picture(
+    name: &str,
+    dpi: i32,
+    palette: crate::theme::Palette,
+) -> Result<(i32, Vec<u32>)> {
+    crate::ghost::picture(name, dpi, palette)
+}
+
 /// How a test ends a drag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
