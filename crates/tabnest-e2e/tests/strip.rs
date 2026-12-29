@@ -21,8 +21,8 @@ use tabnest_win::launch;
 use tabnest_win::tabs;
 use tabnest_win::test_hooks::{
     Button, Elsewhere, End, Shortcut, click_strip, drag, explorer_windows_on_taskbar, is_claimed,
-    is_escape_claimed, kind, let_go, order, press_claimed, press_claimed_escape, screen_colours,
-    strip_of, strips_of, tab_order, tabs_in, window_at,
+    is_escape_claimed, kind, let_go, order, press_claimed, press_claimed_escape, resize,
+    screen_colours, strip_of, strips_of, tab_order, tabs_in, window_at,
 };
 use tabnest_win::titlebar::{State, dpi, in_front as focused, room_at, state};
 use tabnest_win::tray::running;
@@ -333,7 +333,14 @@ fn everything_stays_lined_up() {
         matches!(state(c.id), Some(State::Maximized(_))) && in_front(c.id)
     });
     host.click_tab(&shortcut, 1, 3);
-    soon("back to the second tab", || in_front(b.id));
+    let back = wait_for(|| in_front(b.id).then_some(()));
+    assert!(
+        back.is_some(),
+        "back to the second tab: {:?} is covered by {}, focus {:?}, tabs {ids:?}",
+        state(b.id),
+        covering(b.id),
+        focused()
+    );
     tabs::restore(&b_id);
     soon("all back to normal size", || {
         matches!(state(b.id), Some(State::Normal(_))) && host.strip_is_on(b.id) && together()
@@ -1301,6 +1308,79 @@ fn tabs_can_be_dragged() {
     host.0.kill().unwrap();
     soon("a crash gives all back", || {
         explorer_windows_on_taskbar(&com) == Ok(before + 3)
+    });
+}
+
+/// Resizes `active` in many small steps, as a drag at its corner does. Returns how long the steps took in
+/// microseconds, sorted, and in how many of them another tab stuck out.
+fn drag_the_corner(active: WindowId, others: &[WindowId]) -> (Vec<u128>, usize) {
+    let mut stuck_out = 0;
+    let mut times: Vec<_> = (0..100)
+        .map(|step: i32| {
+            let smaller = 10 * (50 - (step - 50).abs());
+            let start = Instant::now();
+            resize(active, 1200 - smaller, 640 - smaller / 2).unwrap();
+            let time = start.elapsed().as_micros();
+            // A mouse reports about this often.
+            std::thread::sleep(Duration::from_millis(8));
+            let Some(State::Normal(front)) = state(active) else {
+                panic!("not at its normal size");
+            };
+            stuck_out += usize::from(others.iter().any(|w| {
+                matches!(state(*w), Some(State::Normal(at)) if at.left < front.left
+                    || at.top < front.top
+                    || at.left + at.width > front.left + front.width
+                    || at.top + at.height > front.top + front.height)
+            }));
+            time
+        })
+        .collect();
+    times.sort_unstable();
+    (times, stuck_out)
+}
+
+#[test]
+fn resizing_stays_smooth_with_many_tabs() {
+    let com = Com::start().unwrap();
+    let windows = [(); 5].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for window in &windows {
+        window.move_to(40, 40).unwrap();
+    }
+    resize(ids[0], 1200, 640).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let old = ids.map(|w| tabs::place(w).unwrap());
+    let show = |what: &str, times: &[u128]| {
+        let (middle, slow, worst) = (times[50], times[90], times[99]);
+        println!("{what}: middle {middle} us, slow {slow} us, worst {worst} us");
+    };
+    let (alone, _) = drag_the_corner(ids[0], &[]);
+    show("without TabNest", &alone);
+
+    let data = DataFolder::new("resize").unwrap();
+    let mut host = Host::start(&data, &ids);
+    let lined_up = || ids.iter().all(|w| state(*w) == state(ids[0]));
+    soon("grouped", || {
+        host.has_tabs(5) && host.strip_is_on(ids[0]) && lined_up()
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    let (grouped, stuck_out) = drag_the_corner(ids[0], &ids[1..]);
+    show("five tabs", &grouped);
+    println!("another tab stuck out in {stuck_out} of 100 steps");
+    let late = soon("lined up", || lined_up() && host.strip_is_on(ids[0]));
+    println!("lined up after {late:?}");
+    // It was more than four times as slow when every tab was resized at every step.
+    assert!(grouped[90] < alone[90] * 2, "resizing is slow");
+    assert!(stuck_out < 25, "stuck out in {stuck_out} steps");
+
+    // The guard has to know where the hidden tabs belong, also while they are out of the way.
+    for step in 1..=10 {
+        resize(ids[0], 1200 - 40 * step, 640 - 20 * step).unwrap();
+    }
+    assert!(!lined_up(), "too late for a crash during a resize");
+    host.0.kill().unwrap();
+    soon("the hidden tabs are back in their places", || {
+        (1..5).all(|n| tabs::place(ids[n]) == Some(old[n]))
     });
 }
 

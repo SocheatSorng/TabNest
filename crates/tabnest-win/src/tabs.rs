@@ -183,14 +183,23 @@ pub fn put_back(recorded: &Identity, to: Place) {
     if !still_exists(recorded) || place(recorded.window) == Some(to) {
         return;
     }
+    if to.shown == Shown::Normal {
+        restore(recorded);
+        move_to(recorded, to.area);
+        return;
+    }
+    set_placement(recorded, to);
+}
+
+/// Moves and resizes a window at its normal size, without waiting for Explorer.
+pub fn move_to(recorded: &Identity, to: Area) {
     let Area {
         left,
         top,
         width,
         height,
-    } = to.area;
-    if to.shown == Shown::Normal {
-        restore(recorded);
+    } = to;
+    if still_exists(recorded) {
         let flags = SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOZORDER;
         // SAFETY: only plain values are passed.
         let _ = unsafe {
@@ -204,9 +213,7 @@ pub fn put_back(recorded: &Identity, to: Place) {
                 flags,
             )
         };
-        return;
     }
-    set_placement(recorded, to);
 }
 
 /// Shows a window maximized or minimized, with the place it returns to.

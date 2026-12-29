@@ -27,8 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GW_HWNDNEXT, GetAncestor, GetClassNameW, GetForegroundWindow, GetMessageW,
     GetShellWindow, GetTopWindow, GetWindow, GetWindowThreadProcessId, IsWindowVisible, MSG,
     PM_REMOVE, PeekMessageW, PostMessageW, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, WM_CHAR, WM_CLOSE,
-    WM_CONTEXTMENU, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    SWP_NOMOVE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, WM_CHAR,
+    WM_CLOSE, WM_CONTEXTMENU, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
     WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP, WS_EX_TOOLWINDOW, WS_POPUP,
     WS_VISIBLE, WindowFromPoint,
 };
@@ -112,6 +112,16 @@ pub fn move_to(id: WindowId, x: i32, y: i32, width: i32, height: i32) -> Result<
     let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
     // SAFETY: only plain values are passed.
     unsafe { SetWindowPos(handle(id), None, x, y, width, height, flags) }
+}
+
+/// Resizes a window and waits until Explorer has done it, like one step of a drag at its edge.
+///
+/// # Errors
+/// If the window is gone.
+pub fn resize(id: WindowId, width: i32, height: i32) -> Result<()> {
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE;
+    // SAFETY: only plain values are passed.
+    unsafe { SetWindowPos(handle(id), None, 0, 0, width, height, flags) }
 }
 
 /// A shortcut on F24, a key keyboards don't have. Pressing it gives this program the right to move

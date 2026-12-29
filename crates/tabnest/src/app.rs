@@ -40,6 +40,12 @@ const SETTLING: Duration = Duration::from_secs(1);
 /// How often to look for that answer. Only used while a window is opening or has just moved out.
 const SOON: Duration = Duration::from_millis(5);
 
+/// How long a window must keep its size before the hidden tabs line up with it again. Resizing them all at
+/// every step made it take more than twice as long with five tabs.
+const STEADY: Duration = Duration::from_millis(300);
+/// How often to look for that.
+const WHILE_RESIZING: Duration = Duration::from_millis(50);
+
 /// How far outside its own strip a dragged tab still counts as inside, at 100% scale.
 const NEAR: i32 = 20;
 
@@ -91,11 +97,8 @@ pub fn run(setup: &Setup, history: &mut History) -> io::Result<()> {
     loop {
         // Everything heard is handled first and drawn once, so a fast drag can't pile up work.
         let mut stale = false;
-        let heard = watcher.wait(if app.opening.is_empty() && app.moved.is_none() {
-            IDLE
-        } else {
-            SOON
-        });
+        let resizing = app.is_resizing();
+        let heard = watcher.wait(app.patience(resizing));
         if heard.iter().any(|(_, signal)| *signal == Signal::Focused) {
             // First, so another program gets its keys back as soon as it has the focus.
             app.claim_shortcuts();
@@ -157,8 +160,8 @@ pub fn run(setup: &Setup, history: &mut History) -> io::Result<()> {
         }
         app.care.session.keep_guard_running()?;
         // Windows doesn't report when only the order of windows changes, so also look now and then.
-        if stale || updated.elapsed() >= IDLE {
-            app.care.calm = !stale && app.opening.is_empty();
+        if stale || resizing || updated.elapsed() >= IDLE {
+            app.care.calm = !stale && !resizing && app.opening.is_empty();
             for bar in &mut app.bars {
                 bar.update(&mut app.care);
             }
@@ -211,6 +214,22 @@ struct App<'a> {
 }
 
 impl App<'_> {
+    /// Whether hidden tabs still have to line up after a resize.
+    fn is_resizing(&self) -> bool {
+        self.bars.iter().any(|bar| bar.resized.is_some())
+    }
+
+    /// How long to wait for something to happen.
+    fn patience(&self, resizing: bool) -> Duration {
+        if !self.opening.is_empty() || self.moved.is_some() {
+            SOON
+        } else if resizing {
+            WHILE_RESIZING
+        } else {
+            IDLE
+        }
+    }
+
     /// Makes tabs of the folders that are open, in one window.
     fn group_open_folders(&mut self, tracker: &mut Tracker) {
         let mut windows = (self.setup.open_folders)();
@@ -792,6 +811,8 @@ struct Bar {
     space: Option<(WindowId, State, Option<Area>)>,
     /// The state the other tabs last followed.
     followed: Option<(WindowId, State)>,
+    /// When the active window last changed its size, until the others are lined up with it again.
+    resized: Option<Instant>,
     /// When the group was last minimized.
     minimized: Option<Instant>,
     arriving: Option<Arriving>,
@@ -821,6 +842,7 @@ impl Bar {
             group,
             space: None,
             followed: None,
+            resized: None,
             minimized: None,
             arriving: None,
         })
@@ -985,6 +1007,7 @@ impl Bar {
     fn update(&mut self, care: &mut Care) {
         let Some(active) = self.group.active() else {
             self.followed = None;
+            self.resized = None;
             self.hide_strip(care, "no tabs");
             return;
         };
@@ -1054,12 +1077,27 @@ impl Bar {
         space
     }
 
-    /// Keeps the stacked tabs exactly behind the active one, so they never show at its edges.
+    /// Keeps the stacked tabs behind the active one, so they never show at its edges. While its size
+    /// changes they only stay out of sight, and line up exactly when it is steady.
     fn follow(&mut self, care: &mut Care, active: WindowId, state: State) {
-        if self.followed == Some((active, state)) {
+        let before = self.followed.replace((active, state));
+        let same = before == Some((active, state));
+        if let (Some((window, State::Normal(old))), State::Normal(now)) = (before, state)
+            && window == active
+        {
+            if (old.width, old.height) != (now.width, now.height) {
+                self.resized = Some(Instant::now());
+            }
+            if self.resized.is_some_and(|when| when.elapsed() < STEADY) {
+                if !same {
+                    self.tuck(care, now);
+                }
+                return;
+            }
+        }
+        if self.resized.take().is_none() && same {
             return;
         }
-        self.followed = Some((active, state));
         if state == State::Minimized {
             self.minimized = Some(Instant::now());
         }
@@ -1086,6 +1124,18 @@ impl Bar {
                     tabs::place_behind(&tab, &front);
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// Puts hidden tabs that stick out behind the middle of the active one.
+    fn tuck(&self, care: &mut Care, front: Area) {
+        for other in self.group.others() {
+            if let Some(State::Normal(back)) = titlebar::state(other)
+                && !layout::hides(front, back)
+                && let Ok(tab) = care.session.before_moving(other)
+            {
+                tabs::move_to(&tab, layout::tucked(front));
             }
         }
     }

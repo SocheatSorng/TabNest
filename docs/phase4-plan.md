@@ -82,6 +82,10 @@ Until now that only happened once, at the end.
   sideways between tabs. While Explorer shows **Picture Tools**, its window calls those buttons empty. The part of
   the window that draws the ribbon still answers correctly, so TabNest now asks that one. The strip starts right
   after the buttons on every tab and covers the **Manage** heading, which does the same as the ribbon tab below it.
+- The owner also found resizing laggy. Measured with five tabs: a slow step took 274 ms instead of 59 without
+  TabNest, because every hidden tab was resized at every step. Now a hidden tab only moves out of the way, once,
+  if it would stick out, and all line up when the size has been steady for 300 ms. Five tabs now resize as fast as
+  a window without TabNest, except for one slower step of about 0.3 seconds at the start.
 - Still open in task 8: the owner's install, day of use and uninstall.
 
 ## Design decisions
