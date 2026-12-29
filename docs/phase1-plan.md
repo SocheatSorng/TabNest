@@ -30,7 +30,19 @@ Results so far (2026-12-29, real Explorer windows):
 - Task 2: the kit refused every window it didn't open, and left the others unchanged.
 - Task 3: two hidden windows came back after 5 of 5 crashes, after a normal end, and at the next start
   when the guard was ended too. The gate repeats the crash 100 times.
-- Task 1: listing, opening and moving work. Changing folder and closing are still to be confirmed.
+- Task 1: opening, moving, changing folder and closing are all noticed.
+- Task 4: one run, 60 switches each way, timed by watching the pixels until the new tab was fully drawn:
+
+  | | 50% of switches | 95% | Worst | Visible flash |
+  |---|---|---|---|---|
+  | Hide | 161 ms | 193 ms | 197 ms | 60 of 60, up to 136 ms |
+  | Stack | 45 ms | 46 ms | 162 ms | 1 of 60, 131 ms |
+
+  Explorer has to redraw a hidden window from nothing. A stacked one is already drawn.
+- Bringing a tab forward only works while TabNest has the user's last click or key. Otherwise Windows
+  refuses, or brings another program forward. So TabNest gives the new tab the focus first.
+- The test windows ran in separate Explorer processes, because the tests started them. Windows opened
+  the normal way share one. The gate should also cover that case.
 
 Checkpoints with the owner: after task 3 (recovery works), after task 5 (a first look at the strip),
 and after task 7 (continue, change or stop).
@@ -56,7 +68,8 @@ Windows closes however that process ends. Then it repairs the windows and exits.
 | If both processes are killed | Tabs stay invisible until the next start | Windows are still there |
 | Moving the window | Only the active one moves | All must move, or catch up on switching |
 
-Hiding is the likely choice for the clean Alt+Tab. Task 4 decides it with measurements.
+Hiding looked likely for the clean Alt+Tab, but it misses the 100 ms target and flashes every time (see
+the results above). Stacking is proposed. How its extra Alt+Tab entries are handled is the owner's choice.
 
 **No new dependencies.** Only more features of the `windows` crate already in use.
 

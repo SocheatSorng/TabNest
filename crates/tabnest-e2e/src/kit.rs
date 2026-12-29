@@ -6,8 +6,10 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::WindowId;
+use tabnest_core::recovery::Identity;
 use tabnest_win::com::Com;
 use tabnest_win::explorer::{ExplorerWindow, open_windows};
+use tabnest_win::tabs;
 use tabnest_win::test_hooks;
 
 pub const PATIENCE: Duration = Duration::from_secs(10);
@@ -99,6 +101,15 @@ impl<'a> TestWindow<'a> {
         self.check_mine(self.id)?;
         let inner = format!(r"{}\inner", self.folder());
         test_hooks::navigate(self.com, self.id, &inner).map_err(|e| e.to_string())
+    }
+
+    /// What identifies this window to the code under test.
+    ///
+    /// # Errors
+    /// If the window isn't ours any more.
+    pub fn identity(&self) -> Result<Identity, String> {
+        self.check_mine(self.id)?;
+        tabs::identity(self.id).ok_or_else(|| "the test window is gone".into())
     }
 
     /// # Errors

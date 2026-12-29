@@ -2,12 +2,22 @@
 
 use crate::com::Com;
 use crate::explorer::{browsers, handle, read};
+use std::time::{Duration, Instant};
 use tabnest_core::explorer::WindowId;
-use windows::Win32::Foundation::{E_INVALIDARG, LPARAM, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, LPARAM, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+};
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_NOREPEAT,
+    RegisterHotKey, SendInput, UnregisterHotKey, VK_F24,
+};
 use windows::Win32::UI::Shell::IWebBrowser2;
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_CLOSE,
+    GA_ROOT, GetAncestor, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_HOTKEY, WindowFromPoint,
 };
 use windows::core::{BSTR, Interface, Result};
 
@@ -28,6 +38,67 @@ pub fn move_to(id: WindowId, x: i32, y: i32, width: i32, height: i32) -> Result<
     unsafe { SetWindowPos(handle(id), None, x, y, width, height, flags) }
 }
 
+/// A shortcut on F24, a key keyboards don't have. Pressing it gives this program the right to move
+/// the focus, exactly as a user pressing a `TabNest` shortcut does.
+pub struct Shortcut(());
+
+impl Shortcut {
+    /// # Errors
+    /// If another program already uses F24.
+    pub fn register() -> Result<Self> {
+        // SAFETY: belongs to this thread, and `Drop` removes it.
+        unsafe { RegisterHotKey(None, 1, MOD_NOREPEAT, u32::from(VK_F24.0)) }?;
+        Ok(Self(()))
+    }
+
+    /// Presses the shortcut and waits until it arrives here. False if it never does.
+    #[must_use]
+    pub fn press(&self) -> bool {
+        let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_F24,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        let keys = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+        let size = i32::try_from(size_of::<INPUT>()).unwrap_or(0);
+        // SAFETY: `keys` is live, and `size` is the size of one entry.
+        unsafe { SendInput(&keys, size) };
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(1) {
+            let mut message = MSG::default();
+            // SAFETY: `message` is live and writable.
+            let found =
+                unsafe { PeekMessageW(&raw mut message, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) };
+            if found.as_bool() {
+                return true;
+            }
+            std::thread::yield_now();
+        }
+        false
+    }
+}
+
+impl Drop for Shortcut {
+    fn drop(&mut self) {
+        // SAFETY: removes the shortcut registered by this thread.
+        let _ = unsafe { UnregisterHotKey(None, 1) };
+    }
+}
+
+/// The window people see at a point on the screen.
+#[must_use]
+pub fn window_at(x: i32, y: i32) -> WindowId {
+    // SAFETY: takes a plain point.
+    let part = unsafe { WindowFromPoint(POINT { x, y }) };
+    // SAFETY: takes a plain window number. A stale one returns none.
+    WindowId(unsafe { GetAncestor(part, GA_ROOT) }.0 as isize)
+}
+
 /// Shows another folder in the same window.
 ///
 /// # Errors
@@ -44,4 +115,57 @@ pub fn navigate(com: &Com, id: WindowId, folder: &str) -> Result<()> {
     let none = Some(&raw const empty);
     // SAFETY: `target` and `empty` outlive the call.
     unsafe { browser.Navigate2(&raw const target, none, none, none, none) }
+}
+
+/// The colours on the screen right now in one rectangle. Kept in memory only.
+///
+/// # Errors
+/// If the screen can't be read, for example while it is locked.
+#[allow(
+    clippy::multiple_unsafe_ops_per_block,
+    reason = "one drawing sequence with one shared safety argument"
+)]
+pub fn screen_colours(x: i32, y: i32, width: i32, height: i32) -> Result<Vec<u32>> {
+    let count = usize::try_from(width.max(0) * height.max(0)).unwrap_or(0);
+    let mut colours = vec![0u32; count];
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).unwrap_or(0),
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: every handle made here is released once, after its last use. `colours` holds
+    // width * height 32-bit pixels, which is what `info` describes.
+    let lines = unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let previous = SelectObject(memory, bitmap.into());
+        let copied = BitBlt(memory, 0, 0, width, height, Some(screen), x, y, SRCCOPY);
+        SelectObject(memory, previous);
+        let lines = GetDIBits(
+            memory,
+            bitmap,
+            0,
+            height.unsigned_abs(),
+            Some(colours.as_mut_ptr().cast()),
+            &raw mut info,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        copied.map(|()| lines)?
+    };
+    if lines == height {
+        Ok(colours)
+    } else {
+        Err(E_FAIL.into())
+    }
 }

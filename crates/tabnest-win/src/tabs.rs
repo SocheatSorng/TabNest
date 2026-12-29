@@ -4,12 +4,14 @@
 use crate::explorer::{handle, is_explorer};
 use tabnest_core::explorer::WindowId;
 use tabnest_core::recovery::Identity;
-use windows::Win32::Foundation::{CloseHandle, FILETIME};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, RECT};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindowAsync,
+    GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, SW_SHOWNA,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
+    ShowWindowAsync,
 };
 
 /// What tells this Explorer window from any other. `None` if it isn't an Explorer window.
@@ -78,6 +80,46 @@ pub fn show(recorded: &Identity) {
         // SAFETY: only plain values are passed.
         let _ = unsafe { ShowWindowAsync(handle(recorded.window), SW_SHOWNA) };
     }
+}
+
+/// Shows `new` in the same place as `old`, behind it, so it can draw itself unseen.
+/// It may land behind other programs' windows too, which is fine: `old` still covers its place.
+/// Wait until it [`is_visible`], because Explorer carries out requests later.
+///
+/// [`focus`] then reveals it.
+pub fn show_behind(new: &Identity, old: &Identity) {
+    if !still_exists(new) || !still_exists(old) {
+        return;
+    }
+    let mut place = RECT::default();
+    // SAFETY: `place` is a live out-pointer.
+    if unsafe { GetWindowRect(handle(old.window), &raw mut place) }.is_err() {
+        return;
+    }
+    let (width, height) = (place.right - place.left, place.bottom - place.top);
+    let flags = SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    // SAFETY: only plain values are passed.
+    let _ = unsafe {
+        SetWindowPos(
+            handle(new.window),
+            Some(handle(old.window)),
+            place.left,
+            place.top,
+            width,
+            height,
+            flags,
+        )
+    };
+}
+
+/// Gives a window the focus and brings it to the front. Do this before hiding the window that has
+/// the focus, or Windows brings some other program forward instead.
+///
+/// Returns false if Windows refuses, which it does unless the user's last click or key came to us.
+#[must_use]
+pub fn focus(recorded: &Identity) -> bool {
+    // SAFETY: takes a plain window number.
+    still_exists(recorded) && unsafe { SetForegroundWindow(handle(recorded.window)) }.as_bool()
 }
 
 #[cfg(test)]
