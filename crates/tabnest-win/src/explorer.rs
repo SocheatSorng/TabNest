@@ -5,6 +5,8 @@
 )]
 
 use crate::com::Com;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 use tabnest_core::explorer::{Location, WindowId};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
@@ -55,6 +57,30 @@ pub fn open_windows(com: &Com) -> Result<Vec<ExplorerWindow>> {
         .filter_map(|browser| read(browser).ok())
         .filter(|window| is_explorer(window.id) && window.location.is_folder())
         .collect())
+}
+
+/// Finds out whether a window that just opened shows a folder, and sends its number with the answer.
+///
+/// Explorer needs a moment before it can answer, and might be stuck, so this asks from a thread of
+/// its own. If there is no answer within `limit`, the window counts as not a folder.
+pub fn ask_if_folder(window: WindowId, limit: Duration, answer: Sender<(WindowId, bool)>) {
+    std::thread::spawn(move || {
+        let Ok(com) = Com::start() else { return };
+        let start = Instant::now();
+        while start.elapsed() < limit {
+            // Newest last, so the new window is found first.
+            let found = browsers(&com).ok().and_then(|all| {
+                let mut read = all.iter().rev().filter_map(|b| read(b).ok());
+                read.find(|w| w.id == window)
+            });
+            if let Some(found) = found {
+                let _ = answer.send((window, found.location.is_folder()));
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = answer.send((window, false));
+    });
 }
 
 /// The Shell's own list of open windows.

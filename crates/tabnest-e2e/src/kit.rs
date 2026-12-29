@@ -88,10 +88,13 @@ impl<'a> TestWindow<'a> {
             .ok_or_else(|| "refused: not this test's window".into())
     }
 
+    /// Gives the window its normal size at this place. Explorer may have opened it maximized, as
+    /// the last window someone closed.
+    ///
     /// # Errors
     /// If the window isn't ours any more.
     pub fn move_to(&self, x: i32, y: i32) -> Result<(), String> {
-        self.check_mine(self.id)?;
+        tabs::restore(&self.identity()?);
         test_hooks::move_to(self.id, x, y, 700, 450).map_err(|e| e.to_string())
     }
 

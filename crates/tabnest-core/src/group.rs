@@ -63,6 +63,14 @@ impl Group {
         changed
     }
 
+    /// Adds a tab at the end and makes it active, like a folder opened in Windows 11.
+    pub fn open(&mut self, window: WindowId) {
+        if !self.contains(window) {
+            self.tabs.push(window);
+        }
+        self.active = window;
+    }
+
     /// Removes a tab. If it was active, the one to its right takes over, or else the last one.
     pub fn close(&mut self, window: WindowId) -> Closed {
         let Some(index) = self.tabs.iter().position(|w| *w == window) else {
@@ -108,6 +116,15 @@ mod tests {
         assert!(group.activate(C));
         assert_eq!(group.active(), C);
         assert_eq!(group.others().collect::<Vec<_>>(), [A, B]);
+    }
+
+    #[test]
+    fn an_opened_folder_becomes_the_last_and_active_tab() {
+        let mut group = Group::new(&[A, B]).unwrap();
+        group.open(C);
+        assert_eq!((group.tabs(), group.active()), ([A, B, C].as_slice(), C));
+        group.open(A);
+        assert_eq!((group.tabs(), group.active()), ([A, B, C].as_slice(), A));
     }
 
     #[test]

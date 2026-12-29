@@ -45,7 +45,18 @@ Results so far (2026-12-29, real Explorer windows):
 - Task 5: the strip fits in the title bar, beside the Quick Access Toolbar, so no strip above the window
   is needed. On three test windows it followed moving (21 ms), maximizing, minimizing and restoring,
   with the stacked tabs exactly behind. After a crash each window went back to where it was before
-  TabNest moved it. Not tested yet: real snapping, and dragging a window's edge by hand.
+  TabNest moved it. The owner tried it on
+  their own folders on 2026-12-29 and it worked well.
+- Task 6: an opened folder is moved over the group as soon as it shows, and becomes a tab when Explorer
+  says it is a folder. Control Panel goes back to its own place. Two runs of 15 openings, debug build:
+
+  | | Middle | Longest | Within 250 ms |
+  |---|---|---|---|
+  | In place over the group | 141 and 137 ms | 221 ms | 30 of 30 |
+  | A tab, with the strip on it | 240 and 248 ms | 432 ms | 18 of 30 |
+
+  The second row misses the 250 ms target. Most of it is Explorer, which takes about 185 to 240 ms to
+  say what a new window shows.
 - Bringing a tab forward only works while TabNest has the user's last click or key. Otherwise Windows
   refuses, or brings another program forward. So TabNest gives the new tab the focus first.
 - The test windows ran in separate Explorer processes, because the tests started them. Windows opened

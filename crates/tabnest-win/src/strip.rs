@@ -15,11 +15,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GetForegroundWindow, GetWindow,
-    HWND_TOP, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, LoadCursorW, MA_NOACTIVATE, RegisterClassW,
-    SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WM_LBUTTONDOWN,
-    WM_MOUSEACTIVATE, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow,
+    GetWindow, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IsWindowVisible,
+    LoadCursorW, MA_NOACTIVATE, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WM_LBUTTONDOWN, WM_MOUSEACTIVATE,
+    WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -111,16 +111,21 @@ impl Strip {
             shared.width = area.width;
             changed
         });
+        let after = self.lift_over(handle(explorer));
+        let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        if after.is_none() {
+            flags |= SWP_NOZORDER;
+        }
         // SAFETY: only plain values are passed.
         let _ = unsafe {
             SetWindowPos(
                 self.window,
-                Some(self.place_in_front_of(handle(explorer))),
+                after,
                 area.left,
                 area.top,
                 area.width,
                 area.height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                flags,
             )
         };
         if changed {
@@ -129,27 +134,25 @@ impl Strip {
         }
     }
 
+    /// What to put the strip behind, so that it lies in front of Explorer. `None` if it already does.
+    ///
     /// While Explorer has the focus nothing may cover the strip. Otherwise it goes right in front
     /// of Explorer, so other programs' windows still cover both.
-    fn place_in_front_of(&self, explorer: HWND) -> HWND {
+    fn lift_over(&self, explorer: HWND) -> Option<HWND> {
         // SAFETY: takes nothing.
         if unsafe { GetForegroundWindow() } == explorer {
-            return HWND_TOPMOST;
+            return Some(HWND_TOPMOST);
         }
-        let mut window = explorer;
-        // The order can change while we walk it, so stop at some point.
-        let mut left = 1000;
-        // SAFETY: takes a plain window number. A stale one, or the front window, returns an error.
-        while let Ok(previous) = unsafe { GetWindow(window, GW_HWNDPREV) } {
-            // SAFETY: takes a plain window number.
-            let visible = unsafe { IsWindowVisible(previous) }.as_bool();
-            left -= 1;
-            if left == 0 || (visible && previous != self.window) {
-                return previous;
-            }
-            window = previous;
+        let above = visible_above(explorer);
+        if above == Some(self.window) {
+            return None;
         }
-        HWND_TOP
+        // Windows can silently refuse to raise a window while another program has the focus. It
+        // never refuses the very top, and going down from there is always allowed.
+        let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        // SAFETY: only plain values are passed.
+        let _ = unsafe { SetWindowPos(self.window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
+        Some(above.filter(|w| !is_topmost(*w)).unwrap_or(HWND_NOTOPMOST))
     }
 
     pub fn hide(&self) {
@@ -162,6 +165,26 @@ impl Strip {
     pub fn clicks(&self) -> Vec<Click> {
         SHARED.with_borrow_mut(|shared| std::mem::take(&mut shared.clicks))
     }
+}
+
+/// The nearest visible window in front of this one.
+fn visible_above(mut window: HWND) -> Option<HWND> {
+    // The order can change while we walk it, so stop at some point.
+    for _ in 0..1000 {
+        // SAFETY: takes a plain window number. A stale one, or the front window, returns an error.
+        window = unsafe { GetWindow(window, GW_HWNDPREV) }.ok()?;
+        // SAFETY: takes a plain window number.
+        if unsafe { IsWindowVisible(window) }.as_bool() {
+            return Some(window);
+        }
+    }
+    None
+}
+
+fn is_topmost(window: HWND) -> bool {
+    // SAFETY: reads one number, and a stale window number returns 0.
+    let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+    style & isize::try_from(WS_EX_TOPMOST.0).unwrap_or(0) != 0
 }
 
 impl Drop for Strip {

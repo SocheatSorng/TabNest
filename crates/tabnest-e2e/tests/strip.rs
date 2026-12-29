@@ -9,10 +9,12 @@
 
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
-use tabnest_core::explorer::WindowId;
+use tabnest_core::explorer::{Signal, WindowId};
 use tabnest_core::layout::{Area, Place};
 use tabnest_e2e::kit::{DataFolder, TestWindow, wait_for};
 use tabnest_win::com::Com;
+use tabnest_win::events::Watcher;
+use tabnest_win::explorer::{ask_if_folder, is_explorer};
 use tabnest_win::tabs;
 use tabnest_win::test_hooks::{
     Shortcut, click_strip, explorer_windows_on_taskbar, screen_colours, strip_of, window_at,
@@ -91,6 +93,19 @@ fn in_front(window: WindowId) -> bool {
     window_at(at.left + at.width / 2, at.top + at.height / 2) == window
 }
 
+/// The folder windows on the taskbar, once the last test's own have gone from it.
+fn settled_taskbar(com: &Com) -> usize {
+    let mut last = (explorer_windows_on_taskbar(com).unwrap(), Instant::now());
+    while last.1.elapsed() < Duration::from_millis(600) {
+        std::thread::sleep(Duration::from_millis(50));
+        let now = explorer_windows_on_taskbar(com).unwrap();
+        if now != last.0 {
+            last = (now, Instant::now());
+        }
+    }
+    last.0
+}
+
 /// Saves a picture of one test window if `TABNEST_PICTURES` names a folder.
 fn picture(name: &str, window: WindowId) {
     let (Ok(folder), Some(State::Normal(at))) = (std::env::var("TABNEST_PICTURES"), state(window))
@@ -112,7 +127,7 @@ fn picture(name: &str, window: WindowId) {
 fn everything_stays_lined_up() {
     let com = Com::start().unwrap();
     let on_taskbar = || explorer_windows_on_taskbar(&com).unwrap();
-    let before = on_taskbar();
+    let before = settled_taskbar(&com);
     let windows = [(); 3].map(|()| TestWindow::open(&com).unwrap());
     let [a, b, c] = &windows;
     a.move_to(60, 60).unwrap();
@@ -197,4 +212,147 @@ fn everything_stays_lined_up() {
         [b, c].map(|w| tabs::place(w.id).unwrap()) == [old[1], old[2]]
     });
     soon("their buttons back", || on_taskbar() == before + 2);
+}
+
+const OPENINGS: usize = 15;
+
+struct Joined {
+    window: WindowId,
+    /// Until it lies exactly where the group is.
+    in_place: Duration,
+    /// Until it is a tab, with the strip in front of it.
+    a_tab: Duration,
+}
+
+/// Watches for the next Explorer window, and times how it joins the group from the moment it shows.
+fn time_joining(host: u32, first: WindowId, group: State) -> Joined {
+    let watcher = Watcher::start().unwrap();
+    let start = Instant::now();
+    let mut seen: Option<(WindowId, Instant)> = None;
+    let mut in_place = None;
+    while start.elapsed() < Duration::from_secs(5) {
+        for (window, signal) in watcher.wait(Duration::from_millis(1)) {
+            if signal == Signal::Shown && seen.is_none() && is_explorer(window) {
+                seen = Some((window, Instant::now()));
+            }
+        }
+        let Some((window, since)) = seen else {
+            continue;
+        };
+        if state(window) != Some(group) || !in_front(window) {
+            in_place = None;
+            continue;
+        }
+        let in_place = *in_place.get_or_insert_with(|| since.elapsed());
+        // The new window covers the strip until it is a tab.
+        if let Some((strip, Some(at))) = strip_of(host)
+            && window_at(at.left + at.width / 2, at.top + at.height / 2) == strip
+        {
+            let a_tab = since.elapsed();
+            return Joined {
+                window,
+                in_place,
+                a_tab,
+            };
+        }
+    }
+    let window = seen.map(|(window, _)| (state(window), in_front(window)));
+    let State::Normal(at) = group else {
+        panic!("the group is not at its normal size");
+    };
+    let cover = window_at(at.left + at.width / 2, at.top + at.height / 2);
+    println!(
+        "covered by the first tab: {}, by another folder window: {}",
+        cover == first,
+        is_explorer(cover)
+    );
+    panic!(
+        "no tab: window {window:?}, group {group:?}, strip {:?}",
+        strip_of(host)
+    );
+}
+
+#[test]
+fn opened_folders_become_tabs() {
+    let com = Com::start().unwrap();
+    let before = settled_taskbar(&com);
+    let first = TestWindow::open(&com).unwrap();
+    first.move_to(60, 60).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let group = state(first.id).unwrap();
+    let data = DataFolder::new("opened").unwrap();
+    let mut host = Host::start(&data, &[first.id]);
+    soon("grouped", || host.strip_is_on(first.id));
+    let (process, first_id) = (host.0.id(), first.id);
+
+    let times: Vec<Joined> = (0..OPENINGS)
+        .map(|n| {
+            let timer = std::thread::spawn(move || time_joining(process, first_id, group));
+            // Its watcher must be listening before the window opens.
+            std::thread::sleep(Duration::from_millis(100));
+            let opened = TestWindow::open(&com).unwrap();
+            let Ok(joined) = timer.join() else {
+                panic!(
+                    "opening {n} failed; TabNest ended: {:?}; the first tab is {:?}",
+                    host.0.try_wait(),
+                    state(first.id),
+                );
+            };
+            assert!(joined.window == opened.id, "timed another window");
+            soon("one button for both", || {
+                explorer_windows_on_taskbar(&com) == Ok(before + 1)
+            });
+            assert!(state(first.id) == Some(group), "the group moved");
+            opened.close().unwrap();
+            soon("the first tab is back", || {
+                in_front(first.id) && host.strip_is_on(first.id)
+            });
+            joined
+        })
+        .collect();
+    let sorted = |pick: fn(&Joined) -> Duration| {
+        let mut all: Vec<_> = times.iter().map(|t| pick(t).as_millis()).collect();
+        all.sort_unstable();
+        all
+    };
+    println!("ms until in place: {:?}", sorted(|t| t.in_place));
+    println!("ms until a tab: {:?}", sorted(|t| t.a_tab));
+}
+
+#[test]
+fn control_panel_is_left_alone() {
+    let com = Com::start().unwrap();
+    let first = TestWindow::open(&com).unwrap();
+    first.move_to(60, 60).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let group = state(first.id).unwrap();
+    let data = DataFolder::new("panel").unwrap();
+    let host = Host::start(&data, &[first.id]);
+    soon("grouped", || host.strip_is_on(first.id));
+    let strip = host.strip();
+
+    let watcher = Watcher::start().unwrap();
+    let mut opener = Command::new("explorer.exe")
+        .arg("shell:ControlPanelFolder")
+        .spawn()
+        .unwrap();
+    // It can stay as long as its window does, so don't wait here.
+    std::thread::spawn(move || opener.wait());
+    let panel = wait_for(|| {
+        let heard = watcher.wait(Duration::from_millis(5));
+        let mut new = heard.into_iter().filter(|(_, s)| *s == Signal::Shown);
+        new.find(|(w, _)| is_explorer(*w)).map(|(w, _)| w)
+    })
+    .unwrap();
+    let (sender, answer) = std::sync::mpsc::channel();
+    ask_if_folder(panel, Duration::from_secs(4), sender);
+    let is_folder = answer.recv().unwrap().1;
+    assert!(!is_folder, "a folder opened meanwhile, so it is left open");
+    std::thread::sleep(Duration::from_millis(800));
+    let place = state(panel);
+    tabnest_win::test_hooks::close(panel).unwrap();
+    soon("Control Panel closed", || !is_explorer(panel));
+
+    assert!(place != Some(group), "it stayed on top of the group");
+    assert!(host.strip() == strip, "the strip changed");
 }

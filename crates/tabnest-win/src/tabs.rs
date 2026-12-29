@@ -4,15 +4,15 @@ use crate::explorer::{handle, is_explorer};
 use tabnest_core::explorer::WindowId;
 use tabnest_core::layout::{Area, Place, Shown};
 use tabnest_core::recovery::Identity;
-use windows::Win32::Foundation::{CloseHandle, FILETIME, RECT};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, RECT};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, SHOW_WINDOW_CMD, SW_SHOWMAXIMIZED,
     SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindowAsync,
-    WINDOWPLACEMENT, WPF_ASYNCWINDOWPLACEMENT,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPlacement, SetWindowPos,
+    ShowWindowAsync, WINDOWPLACEMENT, WPF_ASYNCWINDOWPLACEMENT,
 };
 
 /// What tells this Explorer window from any other. `None` if it isn't an Explorer window.
@@ -64,6 +64,25 @@ pub fn still_exists(recorded: &Identity) -> bool {
 /// Puts `new` at the same place and size as `old`, behind it. Doesn't wait for Explorer, so a stuck
 /// window can't freeze `TabNest`.
 pub fn place_behind(new: &Identity, old: &Identity) {
+    line_up(new, old, Some(handle(old.window)));
+}
+
+/// Puts `back` behind `front` without moving either.
+pub fn put_behind(back: &Identity, front: &Identity) {
+    if still_exists(back) && still_exists(front) {
+        let flags = SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        let front = Some(handle(front.window));
+        // SAFETY: only plain values are passed.
+        let _ = unsafe { SetWindowPos(handle(back.window), front, 0, 0, 0, 0, flags) };
+    }
+}
+
+/// Puts `new` at the same place and size as `old`, without changing which is in front.
+pub fn place_at(new: &Identity, old: &Identity) {
+    line_up(new, old, None);
+}
+
+fn line_up(new: &Identity, old: &Identity, behind: Option<HWND>) {
     if !still_exists(new) || !still_exists(old) {
         return;
     }
@@ -73,16 +92,20 @@ pub fn place_behind(new: &Identity, old: &Identity) {
         return;
     }
     let (width, height) = (place.right - place.left, place.bottom - place.top);
+    let mut flags = SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE;
+    if behind.is_none() {
+        flags |= SWP_NOZORDER;
+    }
     // SAFETY: only plain values are passed.
     let _ = unsafe {
         SetWindowPos(
             handle(new.window),
-            Some(handle(old.window)),
+            behind,
             place.left,
             place.top,
             width,
             height,
-            SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE,
+            flags,
         )
     };
 }

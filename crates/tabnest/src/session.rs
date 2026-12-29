@@ -63,6 +63,14 @@ impl Session {
         self.record.add(identity)
     }
 
+    /// Puts one window back as it was and stops caring for it.
+    ///
+    /// # Errors
+    /// If the record can't be written. The window is then put back again at the end.
+    pub fn release(&mut self, window: WindowId) -> io::Result<()> {
+        repair_some(&mut self.record, &self.taskbar, |w| w == window)
+    }
+
     /// Stops caring for a window that has closed.
     ///
     /// # Errors
@@ -176,8 +184,19 @@ fn lock(folder: &Path) -> io::Result<File> {
 /// Puts every recorded window that still exists back as it was. If the taskbar can't be reached,
 /// the window stays recorded and the next start tries again.
 fn repair(record: &mut Record, taskbar: &Taskbar) -> io::Result<()> {
+    repair_some(record, taskbar, |_| true)
+}
+
+fn repair_some(
+    record: &mut Record,
+    taskbar: &Taskbar,
+    wanted: impl Fn(WindowId) -> bool,
+) -> io::Result<()> {
     record.retain(|entry| {
         let window = &entry.identity;
+        if !wanted(window.window) {
+            return true;
+        }
         if !tabs::still_exists(window) {
             return false;
         }

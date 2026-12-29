@@ -18,7 +18,9 @@ fn main() -> io::Result<()> {
     match args.as_slice() {
         [first, folder] if first == session::GUARD => session::guard(Path::new(folder)),
         [first, folder, windows @ ..] if first == "--strip" => {
-            app::run(Path::new(folder), &numbers(windows)?)
+            let ended = app::run(Path::new(folder), &numbers(windows)?)?;
+            println!("the strip ended: {ended:?}");
+            Ok(())
         }
         [folder, windows @ ..] => run(Path::new(folder), &numbers(windows)?),
         [] => Err(io::ErrorKind::InvalidInput.into()),

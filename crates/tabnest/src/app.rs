@@ -1,18 +1,23 @@
-//! The rough version: one group of tabs, made from windows that are already open.
+//! The rough version: one group of tabs, made from the windows that are open at the start and every
+//! folder opened later.
 
 use crate::session::Session;
+use std::collections::HashSet;
 use std::io;
 use std::path::Path;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::{Change, Signal, Tracker, WindowId};
 use tabnest_core::group::{Closed, Group};
 use tabnest_core::layout::{self, Area};
+use tabnest_core::recovery::Identity;
 use tabnest_win::events::Watcher;
+use tabnest_win::explorer::{ask_if_folder, is_explorer};
 use tabnest_win::strip::{Click, Strip, View};
 use tabnest_win::tabs;
 use tabnest_win::titlebar::{self, State};
 
-/// How often to check on the guard when nothing else happens.
+/// How often to check on the guard and the strip when nothing else happens.
 const IDLE: Duration = Duration::from_millis(500);
 
 /// How long a tab may take to reach the size of the one it replaces.
@@ -20,11 +25,24 @@ const CATCH_UP: Duration = Duration::from_millis(250);
 /// After minimizing, Windows gives the focus to the next window, which can be one of our tabs.
 const MINIMIZING: Duration = Duration::from_millis(500);
 
+/// How long a new window may take to say which folder it shows. It stays on its own after that.
+const OPENING: Duration = Duration::from_secs(3);
+/// How often to look for that answer. Only used while a window is opening.
+const SOON: Duration = Duration::from_millis(5);
+
+/// Why the tabs ended, when nothing went wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    LastTabClosed,
+    /// The user right-clicked the strip.
+    Stopped,
+}
+
 /// Groups `windows` and runs until their last tab closes or the strip is right-clicked.
 ///
 /// # Errors
 /// If a window can't be taken into care, or the strip can't be made.
-pub fn run(folder: &Path, windows: &[WindowId]) -> io::Result<()> {
+pub fn run(folder: &Path, windows: &[WindowId]) -> io::Result<Ended> {
     let group = Group::new(windows).ok_or(io::ErrorKind::InvalidInput)?;
     let watcher = Watcher::start().map_err(io::Error::other)?;
     let mut session = Session::start(folder)?;
@@ -38,21 +56,38 @@ pub fn run(folder: &Path, windows: &[WindowId]) -> io::Result<()> {
         space: None,
         followed: None,
         minimized: None,
+        opening: HashSet::new(),
+        calm: false,
     };
     let mut tracker = Tracker::new(windows.iter().copied());
+    let (answers, answered) = mpsc::channel();
     app.settle();
+    let mut updated = Instant::now();
     loop {
         // Everything heard is handled first and drawn once, so a fast drag can't pile up work.
         let mut stale = false;
-        for (window, signal) in watcher.wait(IDLE) {
+        for (window, signal) in watcher.wait(if app.opening.is_empty() { IDLE } else { SOON }) {
             // Any program getting the focus can change what the strip should lie in front of.
             stale |= signal == Signal::Focused;
-            if let Some(change) = tracker.handle(window, signal, || false) {
+            if let Some(change) = tracker.handle(window, signal, || is_explorer(window)) {
                 stale = true;
+                if change == Change::Opened {
+                    app.receive(window);
+                    ask_if_folder(window, OPENING, answers.clone());
+                }
                 if !app.handle(window, change)? {
-                    return Ok(());
+                    return Ok(Ended::LastTabClosed);
                 }
             }
+        }
+        for (window, is_folder) in answered.try_iter() {
+            app.opening.remove(&window);
+            if is_folder {
+                app.join(window);
+            } else {
+                app.session.release(window)?;
+            }
+            stale = true;
         }
         for click in app.strip.clicks() {
             match click {
@@ -61,13 +96,16 @@ pub fn run(folder: &Path, windows: &[WindowId]) -> io::Result<()> {
                         app.switch_to(window);
                     }
                 }
-                Click::Stop => return Ok(()),
+                Click::Stop => return Ok(Ended::Stopped),
             }
             stale = true;
         }
         app.session.keep_guard_running()?;
-        if stale {
+        // Windows doesn't report when only the order of windows changes, so also look now and then.
+        if stale || updated.elapsed() >= IDLE {
+            app.calm = !stale && app.opening.is_empty();
             app.update();
+            updated = Instant::now();
         }
     }
 }
@@ -82,13 +120,17 @@ struct App {
     followed: Option<(WindowId, State)>,
     /// When the group was last minimized.
     minimized: Option<Instant>,
+    /// New windows that Explorer hasn't told us about yet.
+    opening: HashSet<WindowId>,
+    /// Nothing is happening, so there is time to ask Explorer things.
+    calm: bool,
 }
 
 impl App {
     /// Returns false when the last tab has closed.
     fn handle(&mut self, window: WindowId, change: Change) -> io::Result<bool> {
         match change {
-            Change::Closed => {
+            Change::Closed if self.group.contains(window) => {
                 self.session.forget(window)?;
                 match self.group.close(window) {
                     Closed::Last => return Ok(false),
@@ -102,15 +144,17 @@ impl App {
             // Chosen in Alt+Tab, for example.
             Change::Focused => {
                 let old = self.group.active();
-                if window != old && self.is_minimizing(old) {
+                if window != old && self.group.contains(window) && self.is_minimizing(old) {
                     // Windows chose this tab, not the user. The whole group goes down.
                     return Ok(true);
                 }
                 if self.group.activate(window) {
-                    self.match_state(window, old);
+                    self.match_state(window, old, tabs::place_behind);
                     self.settle();
                 }
             }
+            // It never became a tab.
+            Change::Closed => self.session.forget(window)?,
             Change::Opened | Change::Moved | Change::Renamed => {}
         }
         Ok(true)
@@ -128,10 +172,39 @@ impl App {
             .is_some_and(|when| when.elapsed() < MINIMIZING)
     }
 
+    /// Moves a new window over the group at once, so it doesn't show up somewhere else first.
+    /// Explorer takes about 200 ms to say what the window shows. If it is no folder, it goes back.
+    fn receive(&mut self, window: WindowId) {
+        self.opening.insert(window);
+        // If it can't be recorded it isn't moved, and stays a normal window.
+        if self.session.adopt(window).is_ok() {
+            self.request_state(window, self.group.active(), tabs::place_at);
+        }
+    }
+
+    /// Makes a folder window that just opened the last and active tab.
+    fn join(&mut self, window: WindowId) {
+        // It may have closed already, or couldn't be recorded. Then it stays a normal window.
+        let known = self.session.find(window);
+        if self.group.contains(window) || !known.is_some_and(|i| tabs::still_exists(&i)) {
+            return;
+        }
+        let old = self.group.active();
+        self.group.open(window);
+        // It opened in front, and must not go behind the old tab even for a moment.
+        self.match_state(window, old, tabs::place_at);
+        if let (Some(old), Some(new)) = (self.session.find(old), self.session.find(window)) {
+            // A folder opened without the focus starts behind the old tab.
+            tabs::put_behind(&old, &new);
+        }
+        self.focus(window);
+        self.settle();
+    }
+
     fn switch_to(&mut self, window: WindowId) {
         let old = self.group.active();
         if self.group.activate(window) {
-            self.match_state(window, old);
+            self.match_state(window, old, tabs::place_behind);
             self.focus(window);
             self.settle();
         } else {
@@ -141,32 +214,39 @@ impl App {
 
     /// Gives a tab that takes over the size and place of the one before it, and waits for it, so
     /// the others never line up with where it used to be.
-    fn match_state(&mut self, new: WindowId, old: WindowId) {
-        let (Some(wanted), Some(now), Some(old_id)) = (
-            titlebar::state(old),
-            titlebar::state(new),
-            self.session.find(old),
-        ) else {
+    fn match_state(&mut self, new: WindowId, old: WindowId, place: fn(&Identity, &Identity)) {
+        let Some(wanted) = self.request_state(new, old, place) else {
             return;
         };
-        if wanted == now || wanted == State::Minimized {
-            return;
+        let start = Instant::now();
+        while titlebar::state(new) != Some(wanted) && start.elapsed() < CATCH_UP {
+            std::thread::sleep(Duration::from_millis(2));
         }
-        let Ok(tab) = self.session.before_moving(new) else {
-            return;
-        };
+    }
+
+    /// Asks for the change without waiting. Returns the state to expect, if anything has to change.
+    fn request_state(
+        &mut self,
+        new: WindowId,
+        old: WindowId,
+        place: fn(&Identity, &Identity),
+    ) -> Option<State> {
+        let wanted = titlebar::state(old)?;
+        let now = titlebar::state(new)?;
+        let old_id = self.session.find(old)?;
+        if wanted == now || wanted == State::Minimized {
+            return None;
+        }
+        let tab = self.session.before_moving(new).ok()?;
         if let State::Maximized(_) = wanted {
             tabs::maximize(&tab);
         } else {
             if !matches!(now, State::Normal(_)) {
                 tabs::restore(&tab);
             }
-            tabs::place_behind(&tab, &old_id);
+            place(&tab, &old_id);
         }
-        let start = Instant::now();
-        while titlebar::state(new) != Some(wanted) && start.elapsed() < CATCH_UP {
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        Some(wanted)
     }
 
     fn focus(&self, window: WindowId) {
@@ -218,15 +298,20 @@ impl App {
     }
 
     /// Asks Explorer only when the size may have changed the answer, not on every move.
+    ///
+    /// Another tab of the same size nearly always has the same free space, so that is used at once.
+    /// Explorer is slow to answer while it still loads a folder, and is asked at the next calm
+    /// moment instead.
     fn free_space(&mut self, window: WindowId, state: State) -> Option<Area> {
-        if let Some((known, old, space)) = self.space
-            && known == window
-            && same_size(old, state)
-            && space.is_some()
+        let usable = self
+            .space
+            .filter(|(_, old, space)| same_size(*old, state) && space.is_some());
+        if let Some((known, _, space)) = usable
+            && (known == window || !self.calm)
         {
             return space;
         }
-        let space = titlebar::free_space(window);
+        let space = titlebar::free_space(window).or(usable.and_then(|(_, _, space)| space));
         self.space = Some((window, state, space));
         space
     }
