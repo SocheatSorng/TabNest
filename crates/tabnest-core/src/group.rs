@@ -83,6 +83,43 @@ impl Group {
         self.active = Some(window);
     }
 
+    /// Adds a tab in front of the one at `index`, or at the end, and makes it active.
+    pub fn insert(&mut self, window: WindowId, index: usize) {
+        if !self.contains(window) {
+            self.tabs.insert(index.min(self.tabs.len()), window);
+        }
+        self.active = Some(window);
+    }
+
+    /// Whether dropping a tab in front of the one at `index` would change anything.
+    #[must_use]
+    pub fn would_shift(&self, window: WindowId, index: usize) -> bool {
+        let now = self.tabs.iter().position(|w| *w == window);
+        now.is_some_and(|now| index != now && index != now + 1)
+    }
+
+    /// Moves a tab in front of the one that is at `index` now, or to the end. The active tab stays
+    /// active.
+    pub fn shift(&mut self, window: WindowId, index: usize) {
+        let Some(now) = self.tabs.iter().position(|w| *w == window) else {
+            return;
+        };
+        self.tabs.remove(now);
+        // Everything to its right has just moved up by one.
+        let index = if index > now { index - 1 } else { index };
+        self.tabs.insert(index.min(self.tabs.len()), window);
+    }
+
+    /// Moves a tab to another group, in front of the tab at `index` there. Returns what that means
+    /// for this group. In one step, so a window is never in both groups or in neither.
+    pub fn hand_over(&mut self, window: WindowId, to: &mut Self, index: usize) -> Closed {
+        if !self.contains(window) || to.contains(window) {
+            return Closed::Quiet;
+        }
+        to.insert(window, index);
+        self.close(window)
+    }
+
     /// The tab a shortcut asks for. `None` if there is no such tab.
     #[must_use]
     pub fn pick(&self, pick: Pick) -> Option<WindowId> {
@@ -198,6 +235,69 @@ mod tests {
         assert_eq!(group.close(A), Closed::Quiet);
         assert_eq!(group.close(WindowId(9)), Closed::Quiet);
         assert_eq!((group.active(), group.tabs()), (Some(B), [B, C].as_slice()));
+    }
+
+    #[test]
+    fn a_dragged_tab_lands_in_front_of_the_chosen_one() {
+        for (window, index, wanted) in [
+            (A, 0, [A, B, C]),
+            (A, 1, [A, B, C]),
+            (A, 2, [B, A, C]),
+            (A, 3, [B, C, A]),
+            (A, 99, [B, C, A]),
+            (B, 0, [B, A, C]),
+            (B, 3, [A, C, B]),
+            (C, 0, [C, A, B]),
+            (C, 1, [A, C, B]),
+            (C, 2, [A, B, C]),
+        ] {
+            let mut group = group(B);
+            let changes = group.would_shift(window, index);
+            group.shift(window, index);
+            assert_eq!(group.tabs(), wanted, "{window:?} to {index}");
+            assert_eq!(changes || index == 99, wanted != [A, B, C]);
+            assert_eq!(group.active(), Some(B));
+        }
+    }
+
+    /// Every way to make three moves between three groups, checked after each one.
+    #[test]
+    fn a_window_is_always_in_exactly_one_group() {
+        let windows = [A, B, C];
+        for mut plan in 0..36_usize.pow(3) {
+            let mut groups = [Group::new(&windows), Group::default(), Group::default()];
+            for _ in 0..3 {
+                let (window, to, index) = (windows[plan % 3], plan / 3 % 3, plan / 9 % 4);
+                plan /= 36;
+                let from = groups.iter().position(|g| g.contains(window)).unwrap();
+                if from == to {
+                    groups[to].shift(window, index);
+                } else {
+                    let [from, to] = groups.get_disjoint_mut([from, to]).unwrap();
+                    let was_active = from.active() == Some(window);
+                    let closed = from.hand_over(window, to, index);
+                    assert_eq!(to.active(), Some(window));
+                    match closed {
+                        Closed::Last => assert_eq!(*from, Group::default()),
+                        Closed::Next(next) => {
+                            assert!(was_active);
+                            assert_eq!(from.active(), Some(next));
+                        }
+                        Closed::Quiet => assert!(!was_active),
+                    }
+                }
+                for window in windows {
+                    let homes = groups
+                        .iter()
+                        .map(|g| g.tabs().iter().filter(|w| **w == window));
+                    assert_eq!(homes.map(Iterator::count).sum::<usize>(), 1);
+                }
+                for group in &groups {
+                    assert_eq!(group.active().is_none(), group.tabs().is_empty());
+                    assert!(group.active().is_none_or(|w| group.contains(w)));
+                }
+            }
+        }
     }
 
     #[test]

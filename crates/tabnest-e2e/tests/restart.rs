@@ -153,7 +153,8 @@ fn strips_survive_an_explorer_restart() {
 
     let shortcut = Shortcut::register().unwrap();
     assert!((0..3).any(|_| shortcut.press()));
-    choose(survivor.0.id(), 5, 'q').unwrap();
+    let strip = strip_of(survivor.0.id()).unwrap().0;
+    choose(survivor.0.id(), strip, 5, 'q').unwrap();
     let ended = wait_for(|| survivor.0.try_wait().unwrap());
     assert!(ended.is_some_and(|s| s.success()), "ended: {ended:?}");
     let normal = settled_taskbar(&com);

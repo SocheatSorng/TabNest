@@ -40,10 +40,10 @@ pub fn wait_for<T>(mut check: impl FnMut() -> Option<T>) -> Option<T> {
 ///
 /// # Errors
 /// If the strip is gone or no menu appears.
-pub fn choose(process: u32, x: u16, letter: char) -> Result<(), String> {
-    test_hooks::click_strip(process, x, Button::Right).map_err(|e| e.to_string())?;
+pub fn choose(process: u32, strip: WindowId, x: u16, letter: char) -> Result<(), String> {
+    test_hooks::click_strip(process, strip, x, Button::Right).map_err(|e| e.to_string())?;
     wait_for(|| test_hooks::has_menu(process).then_some(())).ok_or("no menu appeared")?;
-    test_hooks::type_in_menu(process, letter).map_err(|e| e.to_string())?;
+    test_hooks::type_in_menu(strip, letter).map_err(|e| e.to_string())?;
     let gone = wait_for(|| (!test_hooks::has_menu(process)).then_some(()));
     gone.ok_or_else(|| "the menu stayed open".into())
 }

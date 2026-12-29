@@ -1,5 +1,5 @@
-//! The rough version: one group of tabs, made from the windows that are open at the start and every
-//! folder opened later.
+//! Runs the tabs. The windows that are open at the start share one strip, and a tab can get a window
+//! with a strip of its own.
 
 use crate::session::Session;
 use std::collections::HashMap;
@@ -41,7 +41,7 @@ const SOON: Duration = Duration::from_millis(5);
 /// `history` holds the last events, to explain it if something goes wrong.
 ///
 /// # Errors
-/// If a window can't be taken into care, or the strip can't be made.
+/// If a window can't be taken into care, or a strip can't be made.
 pub fn run(
     folder: &Path,
     windows: &[WindowId],
@@ -55,28 +55,25 @@ pub fn run(
         session.adopt(*window)?;
     }
     let mut app = App {
-        session,
-        strip: Strip::create().map_err(io::Error::other)?,
-        group,
-        space: None,
-        followed: None,
-        minimized: None,
+        care: Care {
+            session,
+            history,
+            calm: false,
+        },
+        bars: vec![Bar::new(group)?],
         opening: HashMap::new(),
-        arriving: None,
-        calm: false,
-        moved_out: None,
+        moved: None,
         open_new,
-        history,
     };
     let mut tracker = Tracker::new(windows.iter().copied());
     let (answers, answered) = mpsc::channel();
-    app.settle();
+    app.settle_all();
     let mut updated = Instant::now();
     let mut new_taskbar = false;
     loop {
         // Everything heard is handled first and drawn once, so a fast drag can't pile up work.
         let mut stale = false;
-        let heard = watcher.wait(if app.opening.is_empty() && app.moved_out.is_none() {
+        let heard = watcher.wait(if app.opening.is_empty() && app.moved.is_none() {
             IDLE
         } else {
             SOON
@@ -87,9 +84,9 @@ pub fn run(
         }
         for (window, signal) in heard {
             if signal == Signal::Focused {
-                app.history.note("focused", window.0);
+                app.care.history.note("focused", window.0);
             }
-            // Any program getting the focus can change what the strip should lie in front of.
+            // Any program getting the focus can change what a strip should lie in front of.
             stale |= signal == Signal::Focused;
             if let Some(change) = tracker.handle(window, signal, || is_explorer(window)) {
                 stale = true;
@@ -107,40 +104,374 @@ pub fn run(
             }
             stale = true;
         }
-        for ask in app.strip.asks() {
+        for (strip, ask) in app.asks() {
             let ask = match ask {
-                Ask::Menu(tab, x, y) => app.strip.menu(tab, x, y),
+                Ask::Menu(tab, x, y) => app.bar(strip).and_then(|bar| bar.strip.menu(tab, x, y)),
                 other => Some(other),
             };
             // The menu may have been open for a while.
             stale = true;
             let Some(ask) = ask else { continue };
             if ask == Ask::Stop {
-                app.history.note("asked to stop", 0);
+                app.care.history.note("asked to stop", 0);
                 return Ok(());
             }
-            app.answer(ask);
+            app.answer(strip, ask);
         }
-        app.uncover_moved_out();
-        new_taskbar |= app.strip.taskbar_is_new();
-        if new_taskbar && app.session.reconnect_taskbar().is_ok() {
+        app.watch_moved();
+        for bar in &app.bars {
+            new_taskbar |= bar.strip.taskbar_is_new();
+        }
+        if new_taskbar && app.care.session.reconnect_taskbar().is_ok() {
             // A new taskbar gives every window a button again.
             new_taskbar = false;
-            app.settle();
+            app.settle_all();
         }
-        app.session.keep_guard_running()?;
+        app.care.session.keep_guard_running()?;
         // Windows doesn't report when only the order of windows changes, so also look now and then.
         if stale || updated.elapsed() >= IDLE {
-            app.calm = !stale && app.opening.is_empty();
-            app.update();
+            app.care.calm = !stale && app.opening.is_empty();
+            for bar in &mut app.bars {
+                bar.update(&mut app.care);
+            }
             app.claim_shortcuts();
             updated = Instant::now();
         }
     }
 }
 
-struct App<'a> {
+/// What every strip shares.
+struct Care<'a> {
     session: Session,
+    history: &'a mut History,
+    /// Nothing is happening, so there is time to ask Explorer things.
+    calm: bool,
+}
+
+impl Care<'_> {
+    fn focus(&self, window: WindowId) {
+        if titlebar::state(window) == Some(State::Minimized) {
+            return;
+        }
+        // Refused only if the user has just clicked elsewhere, and then their click should win.
+        let _ = self.session.find(window).is_some_and(|i| tabs::focus(&i));
+    }
+}
+
+struct App<'a> {
+    care: Care<'a>,
+    /// The one used last comes first. Never empty: without tabs, one hidden strip stays to hear about a
+    /// new taskbar and to get the next folder.
+    bars: Vec<Bar>,
+    /// New tabs that Explorer hasn't told us about yet, and the tab that was active before each.
+    opening: HashMap<WindowId, Option<WindowId>>,
+    /// The last tab that moved to another window, and when.
+    moved: Option<(Identity, Instant)>,
+    open_new: &'a dyn Fn() -> io::Result<()>,
+}
+
+impl App<'_> {
+    /// The strip with this window number.
+    fn bar(&self, strip: WindowId) -> Option<&Bar> {
+        self.bars.iter().find(|bar| bar.strip.id() == strip)
+    }
+
+    /// Marks one strip as the one used last, and returns it.
+    fn use_bar(&mut self, wanted: impl Fn(&Bar) -> bool) -> Option<&mut Bar> {
+        let index = self.bars.iter().position(wanted)?;
+        let bar = self.bars.remove(index);
+        self.bars.insert(0, bar);
+        self.bars.first_mut()
+    }
+
+    /// The strip that has this window as a tab.
+    fn home(&mut self, window: WindowId) -> Option<&mut Bar> {
+        self.bars.iter_mut().find(|bar| bar.group.contains(window))
+    }
+
+    /// Removes strips without tabs, but keeps one.
+    fn tidy(&mut self) {
+        if self.bars.iter().any(|bar| bar.group.active().is_some()) {
+            self.bars.retain(|bar| bar.group.active().is_some());
+        } else {
+            self.bars.truncate(1);
+        }
+    }
+
+    fn settle_all(&mut self) {
+        for bar in &mut self.bars {
+            bar.settle(&mut self.care);
+        }
+    }
+
+    /// What the user asked for since the last call, and on which strip.
+    fn asks(&self) -> Vec<(WindowId, Ask)> {
+        let asks = |bar: &Bar| {
+            let strip = bar.strip.id();
+            bar.strip.asks().into_iter().map(move |ask| (strip, ask))
+        };
+        self.bars.iter().flat_map(asks).collect()
+    }
+
+    fn handle(&mut self, window: WindowId, change: Change) -> io::Result<()> {
+        match change {
+            Change::Closed => {
+                self.care.history.note("closed", window.0);
+                self.opening.remove(&window);
+                let Some(index) = self.bars.iter().position(|b| b.group.contains(window)) else {
+                    return self.care.session.forget(window);
+                };
+                if let Some(bar) = self.bars.get_mut(index) {
+                    let closed = bar.group.close(window);
+                    if let Closed::Next(next) = closed {
+                        // Still known here, so the next tab can take over how it was shown.
+                        bar.match_state(&mut self.care, next, window, tabs::place_behind);
+                        self.care.focus(next);
+                    }
+                    self.care.session.forget(window)?;
+                    if closed != Closed::Quiet {
+                        bar.settle(&mut self.care);
+                    }
+                }
+                self.tidy();
+            }
+            // Chosen in Alt+Tab, for example, or by Windows because the active tab closed.
+            Change::Focused => {
+                let care = &mut self.care;
+                let Some(bar) = self.bars.iter_mut().find(|b| b.group.contains(window)) else {
+                    return Ok(());
+                };
+                let Some(old) = bar.group.active() else {
+                    return Ok(());
+                };
+                if window != old && bar.is_minimizing(care, old) {
+                    // Windows chose this tab, not the user. The whole group goes down.
+                    return Ok(());
+                }
+                let window = bar.next_after(care, old, window);
+                if bar.group.activate(window) {
+                    bar.match_state(care, window, old, tabs::place_behind);
+                    bar.settle(care);
+                }
+                self.use_bar(|bar| bar.group.contains(window));
+            }
+            Change::Opened | Change::Moved | Change::Renamed => {}
+        }
+        Ok(())
+    }
+
+    /// Does what the user asked for on a strip or with a shortcut.
+    fn answer(&mut self, strip: WindowId, ask: Ask) {
+        // A new tab belongs to the strip it was asked for on.
+        if self.use_bar(|bar| bar.strip.id() == strip).is_none() {
+            return;
+        }
+        let care = &mut self.care;
+        let Some(bar) = self.bars.first_mut() else {
+            return;
+        };
+        match ask {
+            Ask::Show(window) => bar.switch_to(care, window),
+            Ask::Pick(pick) => {
+                if let Some(window) = bar.group.pick(pick) {
+                    bar.switch_to(care, window);
+                }
+            }
+            Ask::Close(window) if bar.group.contains(window) => {
+                // The neighbour comes first, so nothing else shows in between.
+                if bar.group.active() == Some(window)
+                    && let Some(next) = bar.group.successor()
+                {
+                    bar.switch_to(care, next);
+                }
+                // It stays a tab until it has really closed, because it may ask something first.
+                let asked = care.session.find(window).is_some_and(|i| tabs::close(&i));
+                let event = if asked {
+                    "asked to close"
+                } else {
+                    "already gone"
+                };
+                care.history.note(event, window.0);
+            }
+            Ask::New => {
+                let opened = (self.open_new)().is_ok();
+                let event = if opened { "new tab" } else { "new tab failed" };
+                care.history.note(event, 0);
+            }
+            Ask::MoveOut(window) => self.move_out(window),
+            Ask::Close(_) | Ask::Menu(..) | Ask::Stop => {}
+        }
+    }
+
+    /// Gives a tab a window of its own, where it was before it became a tab.
+    fn move_out(&mut self, window: WindowId) {
+        let before = self.care.session.old_place(window);
+        let group = self.home(window).and_then(|bar| bar.group.active());
+        if let (Some(before), Some(group)) = (before, group.and_then(tabs::place)) {
+            let area = layout::own_place(before.area, group.area, titlebar::dpi(window));
+            self.separate(window, area);
+        } else if let Some(active) = self.bars.first().and_then(|bar| bar.group.active()) {
+            // The menu had the focus, so something has to get it.
+            self.care.focus(active);
+        }
+    }
+
+    /// Gives a tab a window with a strip of its own at `area`, in front of the others. It is known
+    /// already, so it doesn't become a tab a second time.
+    fn separate(&mut self, window: WindowId, area: Area) {
+        let care = &mut self.care;
+        let home = self.bars.iter_mut().find(|b| b.group.contains(window));
+        let (Some(home), Some(tab)) = (home, care.session.find(window)) else {
+            return;
+        };
+        // Made first, so that nothing has changed yet if it fails.
+        let Ok(mut own) = Bar::new(Group::default()) else {
+            care.history.note("no second strip", window.0);
+            care.focus(window);
+            return;
+        };
+        own.space = home.space;
+        self.opening.remove(&window);
+        if let Closed::Next(next) = home.group.hand_over(window, &mut own.group, 0) {
+            home.match_state(care, next, window, tabs::place_behind);
+        }
+        // At its normal size, because a maximized one would hide the tabs.
+        let to = Place {
+            shown: Shown::Normal,
+            area,
+        };
+        let moved = care.session.move_out(&tab, to).is_ok();
+        let event = if moved {
+            "moved out"
+        } else {
+            "moved out badly"
+        };
+        care.history.note(event, window.0);
+        home.settle(care);
+        let active = home.group.active();
+        self.bars.insert(0, own);
+        self.tidy();
+        self.finish_move(tab, State::Normal(area), active);
+    }
+
+    /// Gives a tab that has moved to another window the focus, once it and the one that took over its
+    /// old place are both there.
+    ///
+    /// Explorer gives a window the focus when it maximizes it, and drops the focus of a window it is
+    /// still restoring. Either could undo the focus we are about to give.
+    fn finish_move(&mut self, moved: Identity, there: State, other: Option<WindowId>) {
+        let start = Instant::now();
+        while titlebar::state(moved.window) != Some(there) && start.elapsed() < CATCH_UP {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let other = other.and_then(|w| self.care.session.find(w));
+        for window in other.iter().chain([&moved]) {
+            tabs::wait_until_done(window, CATCH_UP);
+        }
+        // Refused only if the user has just clicked elsewhere, and then their click should win.
+        let _ = tabs::focus(&moved);
+        if let Some(bar) = self
+            .bars
+            .iter_mut()
+            .find(|b| b.group.contains(moved.window))
+        {
+            bar.settle(&mut self.care);
+        }
+        self.moved = Some((moved, Instant::now()));
+    }
+
+    /// For a moment after a tab moved, makes sure that it gets the focus and isn't left behind other
+    /// tabs. While Explorer is still restoring the window, the focus can fall back to a strip.
+    fn watch_moved(&mut self) {
+        let Some((tab, since)) = &self.moved else {
+            return;
+        };
+        if since.elapsed() > SETTLING {
+            self.moved = None;
+            return;
+        }
+        if self.bars.iter().any(|bar| bar.strip.has_focus()) {
+            self.care.history.note("strip had the focus", tab.window.0);
+            let _ = tabs::focus(tab);
+        }
+        let covered = || {
+            let mut above = tabs::in_front_of(tab.window).into_iter();
+            above.any(|w| self.bars.iter().any(|bar| bar.group.contains(w)))
+        };
+        if titlebar::in_front() == tab.window && covered() {
+            self.care.history.note("moved tab covered", tab.window.0);
+            tabs::raise(tab);
+        }
+    }
+
+    /// The shortcuts belong to a strip only while one of its tabs has the focus.
+    fn claim_shortcuts(&mut self) {
+        let front = titlebar::in_front();
+        // Given back first, because two strips can't claim the same one.
+        for wanted in [false, true] {
+            for bar in &mut self.bars {
+                if bar.group.contains(front) == wanted {
+                    bar.strip.claim_shortcuts(wanted);
+                }
+            }
+        }
+    }
+
+    /// Makes a new window the last and active tab of the strip used last, at once. Explorer takes about
+    /// 200 ms to say what it shows, and nearly always it is a folder. If not, `send_back` undoes this.
+    fn receive(&mut self, window: WindowId) {
+        let known = self.home(window).is_some();
+        let care = &mut self.care;
+        let Some(bar) = self.bars.first_mut().filter(|_| !known) else {
+            return;
+        };
+        // If it can't be recorded it isn't touched, and stays a normal window.
+        if care.session.adopt(window).is_err() {
+            return;
+        }
+        care.history.note("opened", window.0);
+        let old = bar.group.active();
+        self.opening.insert(window, old);
+        bar.group.open(window);
+        let Some(old) = old else {
+            bar.settle(care);
+            return;
+        };
+        // It must not go behind the old tab even for a moment, so its order stays as it is.
+        bar.arriving = bar
+            .request_state(care, window, old, tabs::place_at)
+            .map(|wanted| (window, wanted, Instant::now()));
+        if let (Some(old), Some(new)) = (care.session.find(old), care.session.find(window)) {
+            // A folder opened without the focus starts behind the old tab.
+            tabs::put_behind(&old, &new);
+        }
+        care.focus(window);
+        bar.uncover(care, window);
+        bar.settle(care);
+    }
+
+    /// Undoes `receive` for a window that isn't a folder.
+    fn send_back(&mut self, window: WindowId, before: Option<WindowId>) -> io::Result<()> {
+        self.care.history.note("not a folder", window.0);
+        let care = &mut self.care;
+        if let Some(bar) = self.bars.iter_mut().find(|b| b.group.contains(window)) {
+            let closed = bar.group.close(window);
+            care.session.release(window)?;
+            if closed != Closed::Quiet {
+                // The window keeps the focus: the user just opened it.
+                if let Some(before) = before {
+                    bar.group.activate(before);
+                }
+                bar.settle(care);
+            }
+        }
+        self.tidy();
+        Ok(())
+    }
+}
+
+/// One strip and its tabs.
+struct Bar {
     strip: Strip,
     group: Group,
     /// The active window's free title space, and the state it was measured in.
@@ -149,59 +480,26 @@ struct App<'a> {
     followed: Option<(WindowId, State)>,
     /// When the group was last minimized.
     minimized: Option<Instant>,
-    /// New tabs that Explorer hasn't told us about yet, and the tab that was active before each.
-    opening: HashMap<WindowId, Option<WindowId>>,
     /// A new tab on its way to the group, the state it will have there, and since when.
     arriving: Option<(WindowId, State, Instant)>,
-    /// Nothing is happening, so there is time to ask Explorer things.
-    calm: bool,
-    /// The last tab that got its own window, and when.
-    moved_out: Option<(Identity, Instant)>,
-    open_new: &'a dyn Fn() -> io::Result<()>,
-    history: &'a mut History,
 }
 
-impl App<'_> {
-    fn handle(&mut self, window: WindowId, change: Change) -> io::Result<()> {
-        match change {
-            Change::Closed => {
-                self.history.note("closed", window.0);
-                self.opening.remove(&window);
-                let closed = self.group.close(window);
-                if let Closed::Next(next) = closed {
-                    // Still known here, so the next tab can take over how it was shown.
-                    self.match_state(next, window, tabs::place_behind);
-                    self.focus(next);
-                }
-                self.session.forget(window)?;
-                if closed != Closed::Quiet {
-                    self.settle();
-                }
-            }
-            // Chosen in Alt+Tab, for example, or by Windows because the active tab closed.
-            Change::Focused => {
-                let Some(old) = self.group.active() else {
-                    return Ok(());
-                };
-                if window != old && self.group.contains(window) && self.is_minimizing(old) {
-                    // Windows chose this tab, not the user. The whole group goes down.
-                    return Ok(());
-                }
-                let window = self.next_after(old, window);
-                if self.group.activate(window) {
-                    self.match_state(window, old, tabs::place_behind);
-                    self.settle();
-                }
-            }
-            Change::Opened | Change::Moved | Change::Renamed => {}
-        }
-        Ok(())
+impl Bar {
+    fn new(group: Group) -> io::Result<Self> {
+        Ok(Self {
+            strip: Strip::create().map_err(io::Error::other)?,
+            group,
+            space: None,
+            followed: None,
+            minimized: None,
+            arriving: None,
+        })
     }
 
     /// If the active tab is closing, Windows gives the focus to the tab used last. The right neighbour
     /// gets it instead, if Windows lets us.
-    fn next_after(&self, old: WindowId, chosen: WindowId) -> WindowId {
-        let next = self.group.successor().and_then(|n| self.session.find(n));
+    fn next_after(&self, care: &Care, old: WindowId, chosen: WindowId) -> WindowId {
+        let next = self.group.successor().and_then(|n| care.session.find(n));
         match next {
             Some(next)
                 if self.group.contains(chosen)
@@ -212,182 +510,6 @@ impl App<'_> {
             }
             _ => chosen,
         }
-    }
-
-    /// Does what the user asked for on the strip or with a shortcut.
-    fn answer(&mut self, ask: Ask) {
-        match ask {
-            Ask::Show(window) => self.switch_to(window),
-            Ask::Pick(pick) => {
-                if let Some(window) = self.group.pick(pick) {
-                    self.switch_to(window);
-                }
-            }
-            Ask::Close(window) if self.group.contains(window) => {
-                // The neighbour comes first, so nothing else shows in between.
-                if self.group.active() == Some(window)
-                    && let Some(next) = self.group.successor()
-                {
-                    self.switch_to(next);
-                }
-                // It stays a tab until it has really closed, because it may ask something first.
-                let asked = self.session.find(window).is_some_and(|i| tabs::close(&i));
-                let event = if asked {
-                    "asked to close"
-                } else {
-                    "already gone"
-                };
-                self.history.note(event, window.0);
-            }
-            Ask::New => {
-                let opened = (self.open_new)().is_ok();
-                let event = if opened { "new tab" } else { "new tab failed" };
-                self.history.note(event, 0);
-            }
-            Ask::MoveOut(window) => self.move_out(window),
-            Ask::Close(_) | Ask::Menu(..) | Ask::Stop => {}
-        }
-    }
-
-    /// Makes a tab a normal window again, in front of the others. It is known already, so it doesn't
-    /// become a tab a second time.
-    fn move_out(&mut self, window: WindowId) {
-        let group = self.group.active().and_then(tabs::place);
-        let (Some(tab), Some(before), Some(group)) = (
-            self.session
-                .find(window)
-                .filter(|_| self.group.contains(window)),
-            self.session.old_place(window),
-            group,
-        ) else {
-            // The menu had the focus, so something has to get it.
-            if let Some(active) = self.group.active() {
-                self.focus(active);
-            }
-            return;
-        };
-        self.opening.remove(&window);
-        if let Closed::Next(next) = self.group.close(window) {
-            self.match_state(next, window, tabs::place_behind);
-        }
-        // At its normal size, because a maximized one would hide the tabs.
-        let to = Place {
-            shown: Shown::Normal,
-            area: layout::own_place(before.area, group.area, titlebar::dpi(window)),
-        };
-        let moved = self.session.move_out(&tab, to).is_ok();
-        let event = if moved {
-            "moved out"
-        } else {
-            "moved out badly"
-        };
-        self.history.note(event, window.0);
-        self.settle();
-        self.wait_for_both(&tab, to.area);
-        // Refused only if the user has just clicked elsewhere, and then their click should win.
-        let _ = tabs::focus(&tab);
-        self.moved_out = Some((tab, Instant::now()));
-    }
-
-    /// Waits a moment until the tab that moved out and the one that took over are in place.
-    ///
-    /// Explorer gives a window the focus when it maximizes it, and drops the focus of a window it is
-    /// still restoring. Either could undo the focus we are about to give.
-    fn wait_for_both(&self, moved: &Identity, area: Area) {
-        let start = Instant::now();
-        let there = Some(State::Normal(area));
-        while titlebar::state(moved.window) != there && start.elapsed() < CATCH_UP {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let active = self.group.active().and_then(|w| self.session.find(w));
-        for window in active.iter().chain([moved]) {
-            tabs::wait_until_done(window, CATCH_UP);
-        }
-    }
-
-    /// For a moment after a tab moved out, makes sure that it gets the focus and isn't left behind the
-    /// tabs. While Explorer is still restoring the window, the focus can fall back to the strip.
-    fn uncover_moved_out(&mut self) {
-        let Some((tab, since)) = &self.moved_out else {
-            return;
-        };
-        if since.elapsed() > SETTLING {
-            self.moved_out = None;
-            return;
-        }
-        if self.strip.has_focus() {
-            self.history.note("strip had the focus", tab.window.0);
-            let _ = tabs::focus(tab);
-        }
-        let covered = || {
-            let above = tabs::in_front_of(tab.window);
-            above.into_iter().any(|w| self.group.contains(w))
-        };
-        if titlebar::in_front() == tab.window && covered() {
-            self.history.note("own window covered", tab.window.0);
-            tabs::raise(tab);
-        }
-    }
-
-    /// The shortcuts belong to the tabs only while one of them has the focus.
-    fn claim_shortcuts(&mut self) {
-        let ours = self.group.contains(titlebar::in_front());
-        self.strip.claim_shortcuts(ours);
-    }
-
-    fn is_minimizing(&mut self, active: WindowId) -> bool {
-        if titlebar::state(active) != Some(State::Minimized) {
-            return false;
-        }
-        let known = matches!(self.followed, Some((w, State::Minimized)) if w == active);
-        if !known {
-            self.update();
-        }
-        self.minimized
-            .is_some_and(|when| when.elapsed() < MINIMIZING)
-    }
-
-    /// Makes a new window the last and active tab at once. Explorer takes about 200 ms to say what
-    /// it shows, and nearly always it is a folder. If not, `send_back` undoes this.
-    fn receive(&mut self, window: WindowId) {
-        // If it can't be recorded it isn't touched, and stays a normal window.
-        if self.group.contains(window) || self.session.adopt(window).is_err() {
-            return;
-        }
-        self.history.note("opened", window.0);
-        let old = self.group.active();
-        self.opening.insert(window, old);
-        self.group.open(window);
-        let Some(old) = old else {
-            self.settle();
-            return;
-        };
-        // It must not go behind the old tab even for a moment, so its order stays as it is.
-        self.arriving = self
-            .request_state(window, old, tabs::place_at)
-            .map(|wanted| (window, wanted, Instant::now()));
-        if let (Some(old), Some(new)) = (self.session.find(old), self.session.find(window)) {
-            // A folder opened without the focus starts behind the old tab.
-            tabs::put_behind(&old, &new);
-        }
-        self.focus(window);
-        self.uncover(window);
-        self.settle();
-    }
-
-    /// Undoes `receive` for a window that isn't a folder.
-    fn send_back(&mut self, window: WindowId, before: Option<WindowId>) -> io::Result<()> {
-        self.history.note("not a folder", window.0);
-        let closed = self.group.close(window);
-        self.session.release(window)?;
-        if closed != Closed::Quiet {
-            // The window keeps the focus: the user just opened it.
-            if let Some(before) = before {
-                self.group.activate(before);
-            }
-            self.settle();
-        }
-        Ok(())
     }
 
     /// Whether the active tab is still on its way to the group. Until it is there, nothing may line
@@ -402,24 +524,42 @@ impl App<'_> {
         waiting
     }
 
-    fn switch_to(&mut self, window: WindowId) {
-        self.history.note("switched to", window.0);
+    fn is_minimizing(&mut self, care: &mut Care, active: WindowId) -> bool {
+        if titlebar::state(active) != Some(State::Minimized) {
+            return false;
+        }
+        let known = matches!(self.followed, Some((w, State::Minimized)) if w == active);
+        if !known {
+            self.update(care);
+        }
+        self.minimized
+            .is_some_and(|when| when.elapsed() < MINIMIZING)
+    }
+
+    fn switch_to(&mut self, care: &mut Care, window: WindowId) {
+        care.history.note("switched to", window.0);
         let old = self.group.active();
         if let Some(old) = old
             && self.group.activate(window)
         {
-            self.match_state(window, old, tabs::place_behind);
-            self.focus(window);
-            self.settle();
+            self.match_state(care, window, old, tabs::place_behind);
+            care.focus(window);
+            self.settle(care);
         } else {
-            self.focus(window);
+            care.focus(window);
         }
     }
 
     /// Gives a tab that takes over the size and place of the one before it, and waits for it, so
     /// the others never line up with where it used to be.
-    fn match_state(&mut self, new: WindowId, old: WindowId, place: fn(&Identity, &Identity)) {
-        let Some(wanted) = self.request_state(new, old, place) else {
+    fn match_state(
+        &self,
+        care: &mut Care,
+        new: WindowId,
+        old: WindowId,
+        place: fn(&Identity, &Identity),
+    ) {
+        let Some(wanted) = self.request_state(care, new, old, place) else {
             return;
         };
         let start = Instant::now();
@@ -430,7 +570,8 @@ impl App<'_> {
 
     /// Asks for the change without waiting. Returns the state to expect, if anything has to change.
     fn request_state(
-        &mut self,
+        &self,
+        care: &mut Care,
         new: WindowId,
         old: WindowId,
         place: fn(&Identity, &Identity),
@@ -439,11 +580,11 @@ impl App<'_> {
         let last = self.followed.filter(|(window, _)| *window == old);
         let wanted = titlebar::state(old).or(last.map(|(_, state)| state))?;
         let now = titlebar::state(new)?;
-        let old_id = self.session.find(old)?;
+        let old_id = care.session.find(old)?;
         if wanted == now || wanted == State::Minimized {
             return None;
         }
-        let tab = self.session.before_moving(new).ok()?;
+        let tab = care.session.before_moving(new).ok()?;
         if let State::Maximized(_) = wanted {
             tabs::maximize(&tab);
         } else {
@@ -455,72 +596,64 @@ impl App<'_> {
         Some(wanted)
     }
 
-    fn focus(&self, window: WindowId) {
-        if titlebar::state(window) == Some(State::Minimized) {
-            return;
-        }
-        // Refused only if the user has just clicked elsewhere, and then their click should win.
-        let _ = self.session.find(window).is_some_and(|i| tabs::focus(&i));
-    }
-
     /// Makes everything fit the active tab: one taskbar button, the others behind it, the strip.
-    fn settle(&mut self) {
+    fn settle(&mut self, care: &mut Care) {
         let Some(active) = self.group.active() else {
-            self.update();
+            self.update(care);
             return;
         };
         // Windows can close at any moment, so a failure here only means that window is gone.
-        let _ = self.session.set_button(active, true);
+        let _ = care.session.set_button(active, true);
         for other in self.group.others() {
-            let _ = self.session.set_button(other, false);
+            let _ = care.session.set_button(other, false);
         }
         self.followed = None;
-        self.update();
+        self.update(care);
     }
 
     /// Makes sure no other tab covers the active one. Windows sometimes ignores `put_behind` while a
     /// window is still opening, although it says that it worked.
-    fn uncover(&mut self, active: WindowId) {
+    fn uncover(&self, care: &mut Care, active: WindowId) {
         let above = tabs::in_front_of(active).into_iter();
         let covering: Vec<_> = above.filter(|w| self.group.contains(*w)).collect();
         let Some(first) = covering.first() else {
             return;
         };
-        self.history.note("covered by", first.0);
+        care.history.note("covered by", first.0);
         if titlebar::in_front() == active {
-            if let Some(active) = self.session.find(active) {
+            if let Some(active) = care.session.find(active) {
                 tabs::raise(&active);
             }
             return;
         }
         // Another program has the focus, and raising our tab could cover its window.
-        for tab in covering.iter().filter_map(|w| self.session.find(*w)) {
+        for tab in covering.iter().filter_map(|w| care.session.find(*w)) {
             tabs::lower(&tab);
         }
     }
 
-    fn update(&mut self) {
+    fn update(&mut self, care: &mut Care) {
         let Some(active) = self.group.active() else {
             self.followed = None;
-            self.hide_strip("no tabs");
+            self.hide_strip(care, "no tabs");
             return;
         };
         let Some(state) = titlebar::state(active) else {
-            self.history.note("active tab gone", active.0);
+            care.history.note("active tab gone", active.0);
             return;
         };
         if self.is_arriving(active, state) {
-            self.history.note("arriving", active.0);
+            care.history.note("arriving", active.0);
             return;
         }
-        self.follow(active, state);
+        self.follow(care, active, state);
         if state != State::Minimized {
-            self.uncover(active);
+            self.uncover(care, active);
         }
         let place = match state {
             State::Minimized => None,
             State::Normal(window) | State::Maximized(window) => {
-                self.free_space(active, state).map(|space| Area {
+                self.free_space(care.calm, active, state).map(|space| Area {
                     left: window.left + space.left,
                     top: window.top + space.top,
                     ..space
@@ -530,7 +663,7 @@ impl App<'_> {
         let dpi = titlebar::dpi(active);
         let count = self.group.tabs().len();
         let Some(area) = place.and_then(|free| layout::strip(free, count, dpi)) else {
-            self.hide_strip("no room");
+            self.hide_strip(care, "no room");
             return;
         };
         let tabs = self.group.tabs();
@@ -544,12 +677,12 @@ impl App<'_> {
         } else {
             "strip on"
         };
-        self.history.note(event, active.0);
+        care.history.note(event, active.0);
     }
 
-    fn hide_strip(&mut self, why: &'static str) {
+    fn hide_strip(&self, care: &mut Care, why: &'static str) {
         self.strip.hide();
-        self.history.note(why, 0);
+        care.history.note(why, 0);
     }
 
     /// Asks Explorer only when the size may have changed the answer, not on every move.
@@ -557,12 +690,12 @@ impl App<'_> {
     /// Another tab of the same size nearly always has the same free space, so that is used at once.
     /// Explorer is slow to answer while it still loads a folder, and is asked at the next calm
     /// moment instead.
-    fn free_space(&mut self, window: WindowId, state: State) -> Option<Area> {
+    fn free_space(&mut self, calm: bool, window: WindowId, state: State) -> Option<Area> {
         let usable = self
             .space
             .filter(|(_, old, space)| same_size(*old, state) && space.is_some());
         if let Some((known, _, space)) = usable
-            && (known == window || !self.calm)
+            && (known == window || !calm)
         {
             return space;
         }
@@ -572,7 +705,7 @@ impl App<'_> {
     }
 
     /// Keeps the stacked tabs exactly behind the active one, so they never show at its edges.
-    fn follow(&mut self, active: WindowId, state: State) {
+    fn follow(&mut self, care: &mut Care, active: WindowId, state: State) {
         if self.followed == Some((active, state)) {
             return;
         }
@@ -580,7 +713,7 @@ impl App<'_> {
         if state == State::Minimized {
             self.minimized = Some(Instant::now());
         }
-        let Some(front) = self.session.find(active) else {
+        let Some(front) = care.session.find(active) else {
             return;
         };
         for other in self.group.others() {
@@ -589,7 +722,7 @@ impl App<'_> {
                 // A maximized window already covers everything behind it.
                 continue;
             }
-            let Ok(tab) = self.session.before_moving(other) else {
+            let Ok(tab) = care.session.before_moving(other) else {
                 continue;
             };
             match (state, now) {

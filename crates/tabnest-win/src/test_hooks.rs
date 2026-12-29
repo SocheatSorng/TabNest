@@ -26,10 +26,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW,
     GA_ROOT, GW_HWNDNEXT, GetAncestor, GetForegroundWindow, GetMessageW, GetShellWindow,
     GetTopWindow, GetWindow, GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE,
-    PeekMessageW, PostMessageW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, WM_CHAR, WM_CLOSE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT, WM_RBUTTONUP, WS_EX_TOOLWINDOW, WS_POPUP,
-    WS_VISIBLE, WindowFromPoint,
+    PeekMessageW, PostMessageW, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
+    SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, WM_CHAR, WM_CLOSE, WM_HOTKEY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT, WM_RBUTTONUP,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WindowFromPoint,
 };
 use windows::core::{BSTR, Interface, Result, w};
 
@@ -201,9 +201,19 @@ pub fn window_at(x: i32, y: i32) -> WindowId {
     WindowId(unsafe { GetAncestor(part, GA_ROOT) }.0 as isize)
 }
 
-/// The tab strip of one process: its window number, and where it is if it can be seen.
+/// The tab strip of one process: its window number, and where it is if it can be seen. Of several
+/// strips, one that can be seen.
 #[must_use]
 pub fn strip_of(process: u32) -> Option<(WindowId, Option<Area>)> {
+    let all = strips_of(process);
+    let seen = all.iter().find(|(_, area)| area.is_some());
+    seen.or(all.first()).copied()
+}
+
+/// Every tab strip of one process, the frontmost first.
+#[must_use]
+pub fn strips_of(process: u32) -> Vec<(WindowId, Option<Area>)> {
+    let mut found = Vec::new();
     let mut last = None;
     // SAFETY: a plain window number and fixed text. The search ends with an error.
     while let Ok(window) = unsafe { FindWindowExW(None, last, crate::strip::CLASS, None) } {
@@ -221,9 +231,9 @@ pub fn strip_of(process: u32) -> Option<(WindowId, Option<Area>)> {
             Some(State::Normal(area)) if visible => Some(area),
             _ => None,
         };
-        return Some((id, area));
+        found.push((id, area));
     }
-    None
+    found
 }
 
 /// The windows from the front down to `until`, described without naming other programs.
@@ -295,6 +305,25 @@ pub fn announce_taskbar(process: u32) -> Result<()> {
     unsafe { PostMessageW(Some(handle(strip)), message, WPARAM(0), LPARAM(0)) }
 }
 
+/// How many tabs a strip shows. `None` if it doesn't answer.
+#[must_use]
+pub fn tabs_in(strip: WindowId) -> Option<usize> {
+    let mut count = 0;
+    // SAFETY: the message carries nothing, and `count` is a live out-pointer.
+    let answered = unsafe {
+        SendMessageTimeoutW(
+            handle(strip),
+            crate::strip::COUNT_TABS,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            200,
+            Some(&raw mut count),
+        )
+    };
+    (answered.0 != 0).then_some(count)
+}
+
 /// A mouse button, pressed and let go in one spot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -308,8 +337,7 @@ pub enum Button {
 ///
 /// # Errors
 /// If the strip is gone.
-pub fn click_strip(process: u32, x: u16, button: Button) -> Result<()> {
-    let (strip, _) = strip_of(process).ok_or(E_INVALIDARG)?;
+pub fn click_strip(process: u32, strip: WindowId, x: u16, button: Button) -> Result<()> {
     // SAFETY: takes a plain process number.
     let _ = unsafe { AllowSetForegroundWindow(process) };
     let messages: &[u32] = match button {
@@ -347,8 +375,7 @@ pub fn has_menu(process: u32) -> bool {
 ///
 /// # Errors
 /// If the strip is gone.
-pub fn type_in_menu(process: u32, letter: char) -> Result<()> {
-    let (strip, _) = strip_of(process).ok_or(E_INVALIDARG)?;
+pub fn type_in_menu(strip: WindowId, letter: char) -> Result<()> {
     // Escape is a key without a letter, and has the same number as both.
     let message = if letter == '\u{1b}' {
         WM_KEYDOWN

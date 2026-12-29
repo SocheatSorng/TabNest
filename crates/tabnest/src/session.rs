@@ -72,15 +72,16 @@ impl Session {
         repair_some(&mut self.record, &self.taskbar, |w| w == window)
     }
 
-    /// Gives one window back at a place of its own, and stops caring for it.
+    /// Gives a tab a place of its own, with a taskbar button. It stays in care, and this place is now
+    /// the one it keeps at the end.
     ///
     /// # Errors
-    /// If the taskbar can't be reached or the record can't be written. The window then stays in
-    /// care, and is put back at the end.
+    /// If the taskbar can't be reached or the record can't be written.
     pub fn move_out(&mut self, window: &Identity, to: Place) -> io::Result<()> {
         tabs::put_back(window, to);
         self.taskbar.add(window.window).map_err(io::Error::other)?;
-        self.forget(window.window)
+        self.forget(window.window)?;
+        self.record.add(*window)
     }
 
     /// Where a window was before `TabNest` moved it, or else where it is.

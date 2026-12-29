@@ -8,6 +8,7 @@
     reason = "in the helpers too, a panic is a failed test"
 )]
 
+use std::cell::Cell;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::{Signal, WindowId};
@@ -20,7 +21,7 @@ use tabnest_win::launch;
 use tabnest_win::tabs;
 use tabnest_win::test_hooks::{
     Button, Elsewhere, Shortcut, click_strip, explorer_windows_on_taskbar, is_claimed, order,
-    press_claimed, screen_colours, strip_of, window_at,
+    press_claimed, screen_colours, strip_of, strips_of, tabs_in, window_at,
 };
 use tabnest_win::titlebar::{State, dpi, in_front as focused, state};
 
@@ -29,7 +30,7 @@ const TAB: u16 = 0x09;
 const W: u16 = 0x57;
 
 /// Ended with the test, whatever happens. Its guard then puts the windows back.
-struct Host(Child);
+struct Host(Child, Cell<Option<WindowId>>);
 
 impl Drop for Host {
     fn drop(&mut self) {
@@ -37,7 +38,10 @@ impl Drop for Host {
             println!("TabNest ended before this: {:?}", self.0.try_wait());
         }
         // Ended normally after a failure, it still prints what happened last.
-        if std::thread::panicking() && choose(self.0.id(), 5, 'q').is_ok() {
+        if std::thread::panicking()
+            && let Some((strip, _)) = strip_of(self.0.id())
+            && choose(self.0.id(), strip, 5, 'q').is_ok()
+        {
             wait_for(|| self.0.try_wait().ok()?);
         }
         let _ = self.0.kill();
@@ -54,25 +58,53 @@ impl Host {
                 .args(windows.iter().map(|w| w.0.to_string()))
                 .spawn()
                 .unwrap(),
+            Cell::new(None),
         )
     }
 
+    /// From now on, everything here is about the strip on this window.
+    fn on(&self, window: WindowId) -> &Self {
+        self.1.set(Some(window));
+        self
+    }
+
     fn strip(&self) -> Option<Area> {
-        strip_of(self.0.id())?.1
+        self.strip_id()?.1
+    }
+
+    fn strip_id(&self) -> Option<(WindowId, Option<Area>)> {
+        match self.1.get() {
+            Some(window) => self.strip_in(window),
+            None => strip_of(self.0.id()),
+        }
+    }
+
+    /// The strip that lies in this window's title bar.
+    fn strip_in(&self, window: WindowId) -> Option<(WindowId, Option<Area>)> {
+        let (State::Normal(on) | State::Maximized(on)) = state(window)? else {
+            return None;
+        };
+        strips_of(self.0.id()).into_iter().find(|(_, strip)| {
+            strip.is_some_and(|strip| {
+                strip.width > 60
+                    && strip.left > on.left
+                    && strip.left + strip.width < on.left + on.width - 100
+                    && strip.top >= on.top
+                    && strip.top + strip.height < on.top + 50
+            })
+        })
     }
 
     /// Whether the strip lies in this window's title bar.
     fn strip_is_on(&self, window: WindowId) -> bool {
-        let (Some(strip), Some(State::Normal(on) | State::Maximized(on))) =
-            (self.strip(), state(window))
-        else {
-            return false;
-        };
-        strip.width > 60
-            && strip.left > on.left
-            && strip.left + strip.width < on.left + on.width - 100
-            && strip.top >= on.top
-            && strip.top + strip.height < on.top + 50
+        self.strip_in(window).is_some()
+    }
+
+    /// Whether the strip on this window can be seen, and isn't covered by anything.
+    fn strip_shows(&self, window: WindowId) -> bool {
+        self.strip_in(window).is_some_and(|(strip, area)| {
+            area.is_some_and(|a| window_at(a.left + a.width / 2, a.top + a.height / 2) == strip)
+        })
     }
 
     /// Clicks a tab clear of its ×, wherever it is at the strip's width right now.
@@ -137,22 +169,20 @@ impl Host {
 
     /// Whether the strip has redrawn itself for this many tabs.
     fn has_tabs(&self, count: usize) -> bool {
-        let wide = Area {
-            left: 0,
-            top: 0,
-            width: 5000,
-            height: 30,
-        };
-        self.strip().map(|s| s.width) == layout::strip(wide, count, self.dpi()).map(|s| s.width)
+        self.strip_id()
+            .filter(|(_, area)| area.is_some())
+            .and_then(|(strip, _)| tabs_in(strip))
+            == Some(count)
     }
 
     fn dpi(&self) -> i32 {
-        dpi(strip_of(self.0.id()).unwrap().0)
+        dpi(self.strip_id().unwrap().0)
     }
 
     fn choose(&self, shortcut: &Shortcut, x: u16, letter: char) {
         assert!((0..3).any(|_| shortcut.press()));
-        choose(self.0.id(), x, letter).unwrap();
+        let strip = self.strip_id().unwrap().0;
+        choose(self.0.id(), strip, x, letter).unwrap();
     }
 
     fn click(&self, shortcut: &Shortcut, x: u16, button: Button) {
@@ -160,7 +190,8 @@ impl Host {
             (0..3).any(|_| shortcut.press()),
             "the shortcut never arrived"
         );
-        click_strip(self.0.id(), x, button).unwrap();
+        let strip = self.strip_id().unwrap().0;
+        click_strip(self.0.id(), strip, x, button).unwrap();
     }
 }
 
@@ -748,9 +779,13 @@ fn the_menu_moves_a_tab_out_closes_one_and_quits() {
     });
     std::thread::sleep(Duration::from_millis(700));
     assert_eq!(left(ids[0]), 60, "the tabs moved");
-    assert!(host.strip_is_on(ids[0]) && !is_claimed(false, T));
+    assert!(host.strip_is_on(ids[0]), "the tabs lost their strip");
+    soon("its own strip and shortcuts", || {
+        host.on(ids[1]).has_tabs(1) && is_claimed(false, T) && host.strip_shows(ids[1])
+    });
+    assert!(host.on(ids[0]).has_tabs(2), "the tabs kept three");
 
-    // It stays a normal window, also after it was away for a while.
+    // It stays on its own, also after it was away for a while.
     let own = windows[1].identity().unwrap();
     tabs::minimize(&own);
     soon("minimized alone", || {
@@ -762,10 +797,11 @@ fn the_menu_moves_a_tab_out_closes_one_and_quits() {
     assert_eq!(explorer_windows_on_taskbar(&com), Ok(before + 2));
 
     // The active one, maximized, goes back to where it was. The other tab takes over, maximized.
-    host.click_tab(&shortcut, 1, 2);
+    host.on(ids[0]).click_tab(&shortcut, 1, 2);
     soon("the third tab is active", || {
         focused() == ids[2] && host.strip_is_on(ids[2])
     });
+    host.on(ids[2]);
     tabs::maximize(&windows[2].identity().unwrap());
     soon("maximized", || {
         matches!(state(ids[2]), Some(State::Maximized(_))) && host.strip_is_on(ids[2])
@@ -785,7 +821,7 @@ fn the_menu_moves_a_tab_out_closes_one_and_quits() {
     soon("the first took over", || {
         matches!(state(ids[0]), Some(State::Maximized(_)))
             && host.strip_is_on(ids[0])
-            && host.has_tabs(1)
+            && host.on(ids[0]).has_tabs(1)
     });
     soon("three buttons", || {
         explorer_windows_on_taskbar(&com) == Ok(before + 3)
@@ -793,7 +829,7 @@ fn the_menu_moves_a_tab_out_closes_one_and_quits() {
 
     host.choose(&shortcut, 15, 'c');
     soon("the first closed", || {
-        !is_explorer(ids[0]) && host.strip().is_none()
+        !is_explorer(ids[0]) && strips_of(host.0.id()).len() == 2
     });
     assert!(
         is_explorer(ids[1]) && is_explorer(ids[2]),
@@ -802,11 +838,95 @@ fn the_menu_moves_a_tab_out_closes_one_and_quits() {
 
     let next = TestWindow::open(&com).unwrap();
     soon("a new folder still becomes a tab", || {
-        host.strip_is_on(next.id)
+        host.strip_is_on(next.id) && host.on(next.id).has_tabs(2)
     });
     host.choose(&shortcut, 15, 'q');
     assert!(host.0.wait().unwrap().success());
     assert!(is_explorer(next.id), "quitting closed a folder");
+}
+
+/// Two windows with tabs side by side: each keeps to its own.
+#[test]
+fn every_window_with_tabs_has_its_own_strip() {
+    let com = Com::start().unwrap();
+    let before = settled_taskbar(&com);
+    let windows = [(); 3].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for (window, at) in windows.iter().zip([20, 20, 320]) {
+        window.move_to(at, at).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("strips").unwrap();
+    let mut host = Host::start(&data, &ids);
+    soon("grouped", || {
+        host.strip_is_on(ids[0]) && state(ids[0]) == state(ids[2])
+    });
+
+    let x = host.tab(2, 3).0 + 15;
+    host.choose(&shortcut, x, 'm');
+    soon("the third has its own strip", || {
+        focused() == ids[2] && host.on(ids[2]).has_tabs(1) && host.on(ids[0]).has_tabs(2)
+    });
+
+    // A folder opened from elsewhere joins the window used last.
+    let fourth = TestWindow::open(&com).unwrap();
+    soon("it joined the third", || {
+        host.strip_is_on(fourth.id)
+            && state(fourth.id) == state(ids[2])
+            && host.on(fourth.id).has_tabs(2)
+    });
+    assert!(host.on(ids[0]).has_tabs(2), "the first window changed");
+
+    // The + belongs to the strip it is on, although the other one was used last.
+    host.on(ids[0]);
+    let fifth = new_tab(&com, &data, || host.click_plus(&shortcut));
+    soon("the + opened a tab in the first window", || {
+        state(fifth.id) == state(ids[0]) && host.on(fifth.id).has_tabs(3)
+    });
+    assert!(host.on(fourth.id).has_tabs(2), "the second window changed");
+    assert_eq!(explorer_windows_on_taskbar(&com), Ok(before + 2));
+
+    // The shortcuts go round within the window that has the focus.
+    let press = |key: u16, wanted: WindowId| {
+        soon("claimed", || is_claimed(false, key));
+        assert!(press_claimed(false, key));
+        soon("the next tab", || focused() == wanted && in_front(wanted));
+    };
+    press(TAB, ids[0]);
+    press(TAB, ids[1]);
+    host.on(fourth.id).click_tab(&shortcut, 0, 2);
+    soon("the other window", || {
+        focused() == ids[2] && in_front(ids[2])
+    });
+    soon("both strips can be seen", || {
+        host.strip_shows(ids[2]) && host.strip_shows(ids[1])
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(
+        host.strip_shows(ids[2]) && host.strip_shows(ids[1]),
+        "one went away"
+    );
+    press(TAB, fourth.id);
+    press(TAB, ids[2]);
+
+    // Its strip goes with its last tab, and the other one stays.
+    assert!(press_claimed(false, W));
+    soon("one closed", || {
+        !is_explorer(ids[2]) && host.on(fourth.id).has_tabs(1)
+    });
+    soon("claimed", || is_claimed(false, W));
+    assert!(press_claimed(false, W));
+    soon("its strip went", || {
+        !is_explorer(fourth.id) && strips_of(host.0.id()).len() == 1
+    });
+    assert!(host.on(ids[1]).has_tabs(3));
+    assert_eq!(explorer_windows_on_taskbar(&com), Ok(before + 1));
+
+    host.0.kill().unwrap();
+    soon("a crash gives all back", || {
+        explorer_windows_on_taskbar(&com) == Ok(before + 3)
+    });
 }
 
 /// Average use of one processor core in percent, and memory in MB, of `TabNest` and its guard while

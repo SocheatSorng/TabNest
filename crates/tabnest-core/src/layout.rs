@@ -46,6 +46,18 @@ pub fn own_place(before: Area, group: Area, dpi: i32) -> Area {
     }
 }
 
+/// Moves an area, and shrinks it if needed, so that all of it lies in `room`.
+#[must_use]
+pub fn fit(area: Area, room: Area) -> Area {
+    let (width, height) = (area.width.min(room.width), area.height.min(room.height));
+    Area {
+        left: area.left.min(room.left + room.width - width).max(room.left),
+        top: area.top.min(room.top + room.height - height).max(room.top),
+        width,
+        height,
+    }
+}
+
 const WIDEST_TAB: i32 = 200;
 /// The **+** button.
 const PLUS: i32 = 30;
@@ -136,6 +148,18 @@ pub fn plus(strip_width: i32, dpi: i32) -> (i32, i32) {
     (strip_width - plus, plus)
 }
 
+/// Where a tab dropped at `x` lands: in front of which tab, and the place of the line that shows it.
+/// Both count from the strip's own left edge.
+#[must_use]
+pub fn landing(x: i32, strip_width: i32, count: usize, active: usize, dpi: i32) -> (usize, i32) {
+    let places = tabs(strip_width, count, active, dpi);
+    let next = places.iter().position(|tab| x < tab.left + tab.width / 2);
+    let line = |index: usize| places.get(index).map(|tab| tab.left);
+    let end = places.last().map_or(0, |tab| tab.left + tab.width);
+    let index = next.unwrap_or(count);
+    (index, line(index).unwrap_or(end))
+}
+
 /// What is at `x`, counted from the strip's own left edge.
 #[must_use]
 pub fn spot_at(x: i32, strip_width: i32, count: usize, active: usize, dpi: i32) -> Option<Spot> {
@@ -184,6 +208,42 @@ mod tests {
             assert_eq!((moved.left, moved.top), (140, 45), "from {left}");
             assert_eq!((moved.width, moved.height), (group.width, group.height));
         }
+    }
+
+    #[test]
+    fn a_window_always_fits_on_the_display() {
+        // A second display to the left of the first has negative positions.
+        let room = Area {
+            left: -1366,
+            top: 0,
+            width: 1366,
+            height: 728,
+        };
+        let at = |left, top| Area {
+            left,
+            top,
+            width: 700,
+            height: 450,
+        };
+        assert_eq!(fit(at(-900, 100), room), at(-900, 100));
+        assert_eq!(fit(at(-1500, -20), room), at(-1366, 0));
+        assert_eq!(fit(at(-100, 700), room), at(-700, 278));
+        let huge = Area {
+            width: 3000,
+            height: 2000,
+            ..at(0, 0)
+        };
+        assert_eq!(fit(huge, room), room);
+    }
+
+    #[test]
+    fn a_tab_lands_at_the_nearest_edge() {
+        let width = strip(free(1600), 3, 96).unwrap().width;
+        let at = |x| landing(x, width, 3, 0, 96);
+        assert_eq!([at(-50), at(0), at(99)], [(0, 0); 3]);
+        assert_eq!([at(100), at(299)], [(1, 200); 2]);
+        assert_eq!([at(300), at(499)], [(2, 400); 2]);
+        assert_eq!([at(500), at(620), at(5000)], [(3, 600); 3]);
     }
 
     #[test]

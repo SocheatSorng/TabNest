@@ -9,12 +9,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-/// What the menu offers for a tab, or for the rest of the strip. `None` is a line between items.
-fn items(tab: Option<WindowId>) -> Vec<Option<(PCWSTR, Ask)>> {
+/// What the menu offers for a tab, or for the rest of the strip. `None` is a line between items. A tab
+/// that is `alone` already has a window of its own.
+fn items(tab: Option<WindowId>, alone: bool) -> Vec<Option<(PCWSTR, Ask)>> {
     let mut items = Vec::new();
     if let Some(tab) = tab {
         items.push(Some((w!("&Close"), Ask::Close(tab))));
-        items.push(Some((w!("&Move to its own window"), Ask::MoveOut(tab))));
+        if !alone {
+            items.push(Some((w!("&Move to its own window"), Ask::MoveOut(tab))));
+        }
         items.push(None);
     }
     items.push(Some((w!("&Quit TabNest"), Ask::Stop)));
@@ -26,8 +29,14 @@ fn items(tab: Option<WindowId>) -> Vec<Option<(PCWSTR, Ask)>> {
 /// Windows only closes a menu on a click elsewhere if its window has the focus. So the strip takes
 /// it, and gives it back afterwards. Not for a tab that moves out, which gets the focus itself: two
 /// requests right after each other can overtake one another.
-pub(crate) fn choose(strip: HWND, tab: Option<WindowId>, x: i32, y: i32) -> Option<Ask> {
-    let items = items(tab);
+pub(crate) fn choose(
+    strip: HWND,
+    tab: Option<WindowId>,
+    alone: bool,
+    x: i32,
+    y: i32,
+) -> Option<Ask> {
+    let items = items(tab, alone);
     // SAFETY: takes nothing. The menu is destroyed once below.
     let menu = unsafe { CreatePopupMenu() }.ok()?;
     for (number, item) in (1..).zip(&items) {
@@ -70,11 +79,18 @@ mod tests {
     #[test]
     fn a_tabs_menu_acts_on_that_tab_only() {
         let tab = WindowId(5);
-        let asks = |tab| -> Vec<Ask> { items(tab).into_iter().flatten().map(|i| i.1).collect() };
+        let asks = |tab, alone| -> Vec<Ask> {
+            items(tab, alone)
+                .into_iter()
+                .flatten()
+                .map(|i| i.1)
+                .collect()
+        };
         assert_eq!(
-            asks(Some(tab)),
+            asks(Some(tab), false),
             [Ask::Close(tab), Ask::MoveOut(tab), Ask::Stop]
         );
-        assert_eq!(asks(None), [Ask::Stop]);
+        assert_eq!(asks(Some(tab), true), [Ask::Close(tab), Ask::Stop]);
+        assert_eq!(asks(None, false), [Ask::Stop]);
     }
 }

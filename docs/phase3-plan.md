@@ -1,6 +1,6 @@
 # Phase 3 plan: dragging and the final look
 
-Status: proposed on 2026-12-29, waiting for the owner.
+Status: approved by the owner on 2026-12-29, with all five proposals.
 Spec: [spec.md](spec.md). Results so far: [phase2-plan.md](phase2-plan.md). Tasks are tracked in PhaseBoard,
 key TABN.
 

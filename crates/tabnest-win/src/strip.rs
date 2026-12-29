@@ -4,6 +4,7 @@
 use crate::explorer::handle;
 use crate::shortcuts::{Shortcuts, asked};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::OnceLock;
 use tabnest_core::explorer::WindowId;
@@ -32,6 +33,10 @@ use windows::core::{PCWSTR, Result, w};
 
 /// The strip's window class, so tests can find it.
 pub const CLASS: PCWSTR = w!("TabNestStrip");
+
+/// Answers a desktop test with the number of tabs drawn.
+#[cfg(feature = "test-hooks")]
+pub(crate) const COUNT_TABS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
 
 const BACK: COLORREF = COLORREF(0x00D8_D8D8);
 /// The lines between tabs.
@@ -90,11 +95,8 @@ impl Shared {
         self.view.tabs.get(index).map(|(window, _)| *window)
     }
 
-    /// Another program may have got the focus just before the key was pressed. Then it's ignored.
-    fn shortcut(&mut self, number: usize, front: WindowId) {
-        if self.view.tabs.iter().any(|(window, _)| *window == front) {
-            self.asks.extend(asked(number, front));
-        }
+    fn has(&self, window: WindowId) -> bool {
+        self.view.tabs.iter().any(|(tab, _)| *tab == window)
     }
 
     /// What the left button does at a point.
@@ -130,7 +132,14 @@ fn position(point: LPARAM) -> (i32, i32) {
 }
 
 thread_local! {
-    static SHARED: RefCell<Shared> = RefCell::default();
+    /// Each strip's own state, by its window number.
+    static SHARED: RefCell<HashMap<isize, Shared>> = RefCell::default();
+}
+
+/// Reads or changes one strip's state. A strip that is just being made or has gone has none.
+fn with<T: Default>(strip: HWND, act: impl FnOnce(&mut Shared) -> T) -> T {
+    let key = strip.0 as isize;
+    SHARED.with_borrow_mut(|all| all.get_mut(&key).map_or_default(act))
 }
 
 /// Belongs to the thread that made it.
@@ -175,6 +184,7 @@ impl Strip {
                 None,
             )
         }?;
+        SHARED.with_borrow_mut(|all| all.insert(window.0 as isize, Shared::default()));
         Ok(Self {
             window,
             shortcuts: Shortcuts::new(window),
@@ -182,11 +192,17 @@ impl Strip {
         })
     }
 
+    /// The strip's own window.
+    #[must_use]
+    pub fn id(&self) -> WindowId {
+        WindowId(self.window.0 as isize)
+    }
+
     /// Shows the strip at `area`, just in front of `explorer`. Returns whether something had come
     /// between the two.
     #[must_use]
     pub fn show(&self, area: Area, view: &View, explorer: WindowId) -> bool {
-        let changed = SHARED.with_borrow_mut(|shared| {
+        let changed = with(self.window, |shared| {
             let changed = shared.view != *view || shared.width != area.width;
             shared.view.clone_from(view);
             (shared.width, shared.height) = (area.width, area.height);
@@ -222,19 +238,31 @@ impl Strip {
     /// of Explorer, so other programs' windows still cover both.
     fn lift_over(&self, explorer: HWND) -> Option<HWND> {
         // SAFETY: takes nothing.
-        if unsafe { GetForegroundWindow() } == explorer {
+        let focused = unsafe { GetForegroundWindow() } == explorer;
+        if focused && self.is_in_front_of(explorer) {
             return Some(HWND_TOPMOST);
         }
         let above = visible_above(explorer);
-        if above == Some(self.window) {
+        if !focused && above == Some(self.window) {
             return None;
         }
-        // Windows can silently refuse to raise a window while another program has the focus. It
-        // never refuses the very top, and going down from there is always allowed.
-        let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
-        // SAFETY: only plain values are passed.
-        let _ = unsafe { SetWindowPos(self.window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
+        // From behind Explorer, Windows can silently refuse to put the strip at the very top or right
+        // behind another window. Going in front of all normal windows first has always worked, and
+        // from there it can go anywhere.
+        for step in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+            // SAFETY: only plain values are passed.
+            let _ = unsafe { SetWindowPos(self.window, Some(step), 0, 0, 0, 0, flags) };
+        }
+        if focused {
+            return Some(HWND_TOPMOST);
+        }
         Some(above.filter(|w| !is_topmost(*w)).unwrap_or(HWND_NOTOPMOST))
+    }
+
+    fn is_in_front_of(&self, explorer: HWND) -> bool {
+        let mut above = crate::tabs::in_front_of(WindowId(explorer.0 as isize)).into_iter();
+        above.any(|window| window == self.id())
     }
 
     pub fn hide(&self) {
@@ -245,25 +273,28 @@ impl Strip {
     /// Whether Explorer has restarted and made a new taskbar since the last call.
     #[must_use]
     pub fn taskbar_is_new(&self) -> bool {
-        SHARED.with_borrow_mut(|shared| std::mem::take(&mut shared.new_taskbar))
+        with(self.window, |shared| {
+            std::mem::take(&mut shared.new_taskbar)
+        })
     }
 
     /// What the user asked for since the last call.
     #[must_use]
     pub fn asks(&self) -> Vec<Ask> {
-        SHARED.with_borrow_mut(|shared| std::mem::take(&mut shared.asks))
+        with(self.window, |shared| std::mem::take(&mut shared.asks))
     }
 
     /// Whether the strip has the focus. It only should while its menu is open.
     #[must_use]
     pub fn has_focus(&self) -> bool {
-        crate::titlebar::in_front() == WindowId(self.window.0 as isize)
+        crate::titlebar::in_front() == self.id()
     }
 
     /// Shows the right-click menu and waits for a choice.
     #[must_use]
     pub fn menu(&self, tab: Option<WindowId>, x: i32, y: i32) -> Option<Ask> {
-        crate::menu::choose(self.window, tab, x, y)
+        let alone = with(self.window, |shared| shared.view.tabs.len() == 1);
+        crate::menu::choose(self.window, tab, alone, x, y)
     }
 
     /// Claims the tab shortcuts, or gives them back to other programs.
@@ -308,6 +339,7 @@ impl Drop for Strip {
         self.shortcuts.release();
         // SAFETY: our own window, destroyed once on the thread that made it.
         let _ = unsafe { DestroyWindow(self.window) };
+        SHARED.with_borrow_mut(|all| all.remove(&(self.window.0 as isize)));
     }
 }
 
@@ -317,25 +349,30 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
         WM_MOUSEACTIVATE => return LRESULT(isize::try_from(MA_NOACTIVATE).unwrap_or_default()),
         WM_LBUTTONDOWN => press(window, |shared| shared.left(l)),
         WM_MBUTTONDOWN => press(window, |shared| shared.middle(l)),
-        WM_LBUTTONUP => let_go(|shared| shared.left(l)),
-        WM_MBUTTONUP => let_go(|shared| shared.middle(l)),
-        WM_CAPTURECHANGED => SHARED.with_borrow_mut(|shared| shared.pressed = None),
+        WM_LBUTTONUP => let_go(window, |shared| shared.left(l)),
+        WM_MBUTTONUP => let_go(window, |shared| shared.middle(l)),
+        WM_CAPTURECHANGED => with(window, |shared| shared.pressed = None),
         WM_HOTKEY => {
             let front = crate::titlebar::in_front();
-            SHARED.with_borrow_mut(|shared| shared.shortcut(w.0, front));
+            shortcut(w.0, front);
         }
         WM_RBUTTONUP => {
             let (x, y) = position(l);
             let mut point = POINT { x, y };
             // SAFETY: our own live window and a live point.
             let _ = unsafe { ClientToScreen(window, &raw mut point) };
-            SHARED.with_borrow_mut(|shared| {
+            with(window, |shared| {
                 let ask = Ask::Menu(shared.tab_at(l), point.x, point.y);
                 shared.asks.push(ask);
             });
         }
+        #[cfg(feature = "test-hooks")]
+        COUNT_TABS => {
+            let count = with(window, |shared| shared.view.tabs.len());
+            return LRESULT(isize::try_from(count).unwrap_or(-1));
+        }
         other if other != 0 && other == taskbar_message() => {
-            SHARED.with_borrow_mut(|shared| shared.new_taskbar = true);
+            with(window, |shared| shared.new_taskbar = true);
         }
         // SAFETY: passes on exactly what Windows gave us.
         _ => return unsafe { DefWindowProcW(window, message, w, l) },
@@ -343,19 +380,30 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
     LRESULT(0)
 }
 
+/// The key can reach another of our strips, just after the focus went from one to the other. So it
+/// counts for the strip whose tab has the focus. Another program may also have got the focus just
+/// before the key was pressed. Then it's ignored.
+fn shortcut(number: usize, front: WindowId) {
+    SHARED.with_borrow_mut(|all| {
+        if let Some(strip) = all.values_mut().find(|strip| strip.has(front)) {
+            strip.asks.extend(asked(number, front));
+        }
+    });
+}
+
 /// A tab is shown at once. Closing and opening wait until the button is let go in the same spot.
 fn press(window: HWND, find: impl Fn(&Shared) -> Option<Ask>) {
     // SAFETY: our own live window. It then also hears when the button is let go outside it. This and
     // ReleaseCapture call `on_message` again, so nothing may be borrowed here.
     unsafe { SetCapture(window) };
-    SHARED.with_borrow_mut(|shared| match find(shared) {
+    with(window, |shared| match find(shared) {
         Some(show @ Ask::Show(_)) => shared.asks.push(show),
         other => shared.pressed = other,
     });
 }
 
-fn let_go(find: impl Fn(&Shared) -> Option<Ask>) {
-    SHARED.with_borrow_mut(|shared| {
+fn let_go(window: HWND, find: impl Fn(&Shared) -> Option<Ask>) {
+    with(window, |shared| {
         let pressed = shared.pressed.take();
         if pressed.is_some() && find(shared) == pressed {
             shared.asks.extend(pressed);
@@ -369,7 +417,7 @@ fn paint(window: HWND) {
     let mut job = PAINTSTRUCT::default();
     // SAFETY: called for WM_PAINT on our own window, and `job` is live until EndPaint.
     let canvas = unsafe { BeginPaint(window, &raw mut job) };
-    SHARED.with_borrow(|shared| draw(canvas, shared, job.rcPaint.bottom));
+    with(window, |shared| draw(canvas, shared, job.rcPaint.bottom));
     // SAFETY: ends the BeginPaint above.
     let _ = unsafe { EndPaint(window, &raw const job) };
 }
@@ -511,12 +559,21 @@ mod tests {
 
     #[test]
     fn a_shortcut_counts_only_while_a_tab_has_the_focus() {
-        let mut strip = strip();
-        strip.shortcut(0, WindowId(33));
-        assert_eq!(strip.asks, []);
-        strip.shortcut(0, B);
-        strip.shortcut(1, B);
-        assert_eq!(strip.asks, [Ask::New, Ask::Close(B)]);
+        let other = WindowId(33);
+        let mut second = strip();
+        second.view.tabs = vec![(other, "c".into())];
+        SHARED.set(HashMap::from([(1, strip()), (2, second)]));
+        let asks = || SHARED.with_borrow(|all| [1, 2].map(|strip| all[&strip].asks.clone()));
+        shortcut(0, WindowId(44));
+        assert_eq!(asks(), [vec![], vec![]]);
+        // Each strip only gets what was pressed on its own tabs, whichever one claimed the key.
+        shortcut(0, B);
+        shortcut(1, B);
+        shortcut(1, other);
+        assert_eq!(
+            asks(),
+            [vec![Ask::New, Ask::Close(B)], vec![Ask::Close(other)]]
+        );
     }
 
     /// A closing window, or one that has just opened, has no title. Drawing one used to crash.
@@ -584,13 +641,14 @@ mod tests {
     #[test]
     fn a_tab_closes_only_if_the_button_is_let_go_on_the_same_window() {
         let try_it = |change: fn(&mut Shared), up: LPARAM| {
-            SHARED.set(strip());
-            SHARED.with_borrow_mut(|s| {
+            let window = HWND(std::ptr::without_provenance_mut(1));
+            SHARED.with_borrow_mut(|all| all.insert(1, strip()));
+            with(window, |s| {
                 s.pressed = s.left(at(190, 5));
                 change(s);
             });
-            let_go(|s| s.left(up));
-            SHARED.take().asks
+            let_go(window, |s| s.left(up));
+            with(window, |s| std::mem::take(&mut s.asks))
         };
         assert_eq!(try_it(|_| {}, at(191, 6)), [Ask::Close(A)]);
         assert_eq!(try_it(|_| {}, at(100, 5)), []);
