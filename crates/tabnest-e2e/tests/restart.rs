@@ -20,12 +20,12 @@ use tabnest_win::tabs;
 use tabnest_win::taskbar::Taskbar;
 use tabnest_win::test_hooks::{
     Shortcut, announce_taskbar, close, explorer_windows_on_taskbar, files_are_being_moved,
-    shell_process, strip_of,
+    has_icon, shell_process, strip_of,
 };
 use tabnest_win::titlebar::state;
 
 /// How long the owner has to restart Explorer.
-const OWNER: Duration = Duration::from_secs(240);
+const OWNER: Duration = Duration::from_secs(600);
 
 struct Host(Child);
 
@@ -47,6 +47,7 @@ impl Host {
                 .unwrap(),
         );
         soon("grouped", || host.has_strip());
+        soon("an icon", || has_icon(host.0.id()));
         host
     }
 
@@ -117,7 +118,7 @@ fn strips_survive_an_explorer_restart() {
     let mut orphan = Host::start(&data[1], &[inside_id.window]);
 
     if real {
-        println!("READY: restart Explorer in Task Manager now");
+        println!("READY: restart Explorer in Task Manager now. Its main process is {old_shell}");
         let start = Instant::now();
         while shell_process().is_none_or(|p| p == old_shell) {
             assert!(start.elapsed() < OWNER, "Explorer was not restarted");
@@ -138,6 +139,11 @@ fn strips_survive_an_explorer_restart() {
     soon("no stray strip is left", || !orphan.has_strip());
     assert!(orphan.0.try_wait().unwrap().is_none(), "TabNest ended");
 
+    for host in [&survivor, &orphan] {
+        soon("the icon is on the taskbar", || has_icon(host.0.id()));
+    }
+    println!("both icons are on the taskbar");
+
     let alive = apart_ids.map(|i| tabs::still_exists(&i));
     println!("windows in processes of their own survived: {alive:?}");
     if alive == [false, false] {
@@ -157,6 +163,7 @@ fn strips_survive_an_explorer_restart() {
     choose(survivor.0.id(), strip, 5, 'q').unwrap();
     let ended = wait_for(|| survivor.0.try_wait().unwrap());
     assert!(ended.is_some_and(|s| s.success()), "ended: {ended:?}");
+    assert!(!has_icon(survivor.0.id()), "its icon stayed");
     let normal = settled_taskbar(&com);
     assert_eq!(normal, grouped + 1, "the group had more than one button");
 }

@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::WindowId;
 use tabnest_core::layout::Area;
-use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
@@ -21,7 +21,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL,
     VK_ESCAPE, VK_F24, VK_SHIFT,
 };
-use windows::Win32::UI::Shell::IWebBrowser2;
+use windows::Win32::UI::Shell::{IWebBrowser2, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW,
     GA_ROOT, GW_HWNDNEXT, GetAncestor, GetClassNameW, GetForegroundWindow, GetMessageW,
@@ -44,6 +44,38 @@ pub fn kind(window: WindowId) -> String {
     String::from_utf16_lossy(name.unwrap_or_default())
 }
 
+/// The hidden window behind that program's icon.
+fn tray_window(process: u32) -> Option<HWND> {
+    let mut last = None;
+    // SAFETY: a plain window number and fixed text. The search ends with an error.
+    while let Ok(window) = unsafe { FindWindowExW(None, last, crate::tray::CLASS, None) } {
+        let mut owner = 0;
+        // SAFETY: `owner` is a live out-pointer.
+        unsafe { GetWindowThreadProcessId(window, Some(&raw mut owner)) };
+        if owner == process {
+            return Some(window);
+        }
+        last = Some(window);
+    }
+    None
+}
+
+/// Whether the taskbar has that program's icon, also if it hides it behind the arrow.
+#[must_use]
+pub fn has_icon(process: u32) -> bool {
+    let Some(window) = tray_window(process) else {
+        return false;
+    };
+    let icon = NOTIFYICONIDENTIFIER {
+        cbSize: u32::try_from(size_of::<NOTIFYICONIDENTIFIER>()).unwrap_or(0),
+        hWnd: window,
+        uID: crate::tray::ICON,
+        ..Default::default()
+    };
+    // SAFETY: `icon` is live and states its own size.
+    unsafe { Shell_NotifyIconGetRect(&raw const icon) }.is_ok()
+}
+
 /// Clicks the icon beside the clock: the window behind it hears the same message as for a real click.
 ///
 /// # Errors
@@ -51,22 +83,18 @@ pub fn kind(window: WindowId) -> String {
 pub fn click_tray(process: u32) -> Result<WindowId> {
     // SAFETY: takes a plain process number.
     let _ = unsafe { AllowSetForegroundWindow(process) };
-    let mut last = None;
-    loop {
-        // SAFETY: a plain window number and fixed text. The search ends with an error.
-        let window = unsafe { FindWindowExW(None, last, crate::tray::CLASS, None) }?;
-        let mut owner = 0;
-        // SAFETY: `owner` is a live out-pointer.
-        unsafe { GetWindowThreadProcessId(window, Some(&raw mut owner)) };
-        if owner == process {
-            let click = LPARAM(isize::try_from(WM_CONTEXTMENU).unwrap_or(0));
-            let point = WPARAM(0x012C_012C);
-            // SAFETY: the message carries only numbers.
-            unsafe { PostMessageW(Some(window), crate::tray::CLICKED, point, click) }?;
-            return Ok(WindowId(window.0 as isize));
-        }
-        last = Some(window);
-    }
+    let window = tray_window(process).ok_or(E_FAIL)?;
+    let click = LPARAM(isize::try_from(WM_CONTEXTMENU).unwrap_or(0));
+    // SAFETY: the message carries only numbers.
+    unsafe {
+        PostMessageW(
+            Some(window),
+            crate::tray::CLICKED,
+            WPARAM(0x012C_012C),
+            click,
+        )
+    }?;
+    Ok(WindowId(window.0 as isize))
 }
 
 /// Asks a window to close, like clicking its ×.

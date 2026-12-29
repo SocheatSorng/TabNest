@@ -43,7 +43,8 @@ Until now that only happened once, at the end.
 
 ## Results
 
-- Tasks 1 to 5 were built on 2026-12-29. The desktop tests pass. The owner's first try is still to come.
+- Tasks 1 to 5 were built on 2026-12-29. The desktop tests pass. The owner tried the
+  icon, pause, the settings and signing in on the same day, and found that it works well.
 - Pausing and resuming ten times in a row gave three windows back each time, with their places and taskbar
   buttons. A crash during a pause moved nothing.
 - `tabnest quit` ends in about 0.1 to 0.2 seconds, also with a menu open. Explorer moves its windows back by
@@ -52,7 +53,10 @@ Until now that only happened once, at the end.
   `opened_folders_become_tabs`, isn't explained: once, a window seemed covered or without its strip for ten
   seconds. A window of another program had just taken the focus. It passed 43 more openings, and now says what
   covers the window if it happens again.
-- Not tried yet: the real icon on the taskbar, after an Explorer restart too, and a real sign-in.
+- Task 6, a real restart with Task Manager's **Restart** button: both icons came back, no strip was left behind,
+  and both copies of TabNest kept running. But Explorer closed every folder window, also those in processes of
+  their own, as in phase 1. So tabs that stay open have still only been seen in the rehearsal. That can happen
+  when only the main Explorer process ends, for example in a crash. TABN-15 stays open.
 
 ## Design decisions
 

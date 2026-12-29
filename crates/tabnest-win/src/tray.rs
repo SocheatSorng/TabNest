@@ -25,6 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 pub(crate) const CLASS: PCWSTR = w!("TabNestTray");
+/// Our number for the icon.
+pub(crate) const ICON: u32 = 1;
 /// The icon was clicked, or chosen with the keyboard.
 pub(crate) const CLICKED: u32 = WM_APP + 1;
 const HELLO: u32 = WM_APP + 2;
@@ -206,7 +208,7 @@ impl Tray {
         NOTIFYICONDATAW {
             cbSize: u32::try_from(size_of::<NOTIFYICONDATAW>()).unwrap_or(0),
             hWnd: self.window,
-            uID: 1,
+            uID: ICON,
             ..Default::default()
         }
     }
