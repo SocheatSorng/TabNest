@@ -7,6 +7,7 @@ use tabnest_core::group::Pick;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey,
+    VK_ESCAPE,
 };
 
 const TAB: u32 = 0x09;
@@ -33,6 +34,21 @@ fn all(front: WindowId) -> Vec<(HOT_KEY_MODIFIERS, u32, Ask)> {
 /// What the shortcut with this number asks for, pressed while the tab `front` had the focus.
 pub(crate) fn asked(number: usize, front: WindowId) -> Option<Ask> {
     all(front).get(number).map(|(_, _, ask)| *ask)
+}
+
+/// The number of Esc, after those of all tab shortcuts.
+pub(crate) const ESCAPE: usize = 100;
+
+/// Claims Esc for a strip, only while one of its tabs is being dragged.
+pub(crate) fn claim_escape(window: HWND, wanted: bool) {
+    let number = i32::try_from(ESCAPE).unwrap_or_default();
+    let _ = if wanted {
+        // SAFETY: our own window on its own thread. Fails harmlessly if another program owns Esc.
+        unsafe { RegisterHotKey(Some(window), number, MOD_NOREPEAT, u32::from(VK_ESCAPE.0)) }
+    } else {
+        // SAFETY: as above. Fails harmlessly if it wasn't claimed.
+        unsafe { UnregisterHotKey(Some(window), number) }
+    };
 }
 
 /// Sent to `window` while claimed.

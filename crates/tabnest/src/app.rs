@@ -14,6 +14,7 @@ use tabnest_core::layout::{self, Area, Place, Shown};
 use tabnest_core::recovery::Identity;
 use tabnest_win::events::Watcher;
 use tabnest_win::explorer::{ask_if_folder, is_explorer};
+use tabnest_win::ghost::Ghost;
 use tabnest_win::strip::{Ask, Strip, View};
 use tabnest_win::tabs;
 use tabnest_win::titlebar::{self, State};
@@ -34,6 +35,9 @@ const ARRIVING: Duration = Duration::from_secs(1);
 const SETTLING: Duration = Duration::from_secs(1);
 /// How often to look for that answer. Only used while a window is opening or has just moved out.
 const SOON: Duration = Duration::from_millis(5);
+
+/// How far outside its own strip a dragged tab still counts as inside, at 100% scale.
+const NEAR: i32 = 20;
 
 /// Groups `windows`, if any, and every folder opened later. Runs until the user quits, also while no
 /// folder is open. `open_new` opens the window for a new tab.
@@ -63,6 +67,7 @@ pub fn run(
         bars: vec![Bar::new(group)?],
         opening: HashMap::new(),
         moved: None,
+        drag: None,
         open_new,
     };
     let mut tracker = Tracker::new(windows.iter().copied());
@@ -105,6 +110,11 @@ pub fn run(
             stale = true;
         }
         for (strip, ask) in app.asks() {
+            if let Ask::Drag(window, x, y) = ask {
+                // Nothing but a label and a line changes until the button is let go.
+                app.drag(window, x, y);
+                continue;
+            }
             let ask = match ask {
                 Ask::Menu(tab, x, y) => app.bar(strip).and_then(|bar| bar.strip.menu(tab, x, y)),
                 other => Some(other),
@@ -167,6 +177,8 @@ struct App<'a> {
     opening: HashMap<WindowId, Option<WindowId>>,
     /// The last tab that moved to another window, and when.
     moved: Option<(Identity, Instant)>,
+    /// The tab being dragged, and the label that follows the pointer.
+    drag: Option<(WindowId, Option<Ghost>)>,
     open_new: &'a dyn Fn() -> io::Result<()>,
 }
 
@@ -218,6 +230,9 @@ impl App<'_> {
             Change::Closed => {
                 self.care.history.note("closed", window.0);
                 self.opening.remove(&window);
+                if self.drag.as_ref().is_some_and(|(tab, _)| *tab == window) {
+                    self.end_drag();
+                }
                 let Some(index) = self.bars.iter().position(|b| b.group.contains(window)) else {
                     return self.care.session.forget(window);
                 };
@@ -299,7 +314,144 @@ impl App<'_> {
                 care.history.note(event, 0);
             }
             Ask::MoveOut(window) => self.move_out(window),
-            Ask::Close(_) | Ask::Menu(..) | Ask::Stop => {}
+            Ask::Drop(window, x, y) => self.drop_tab(window, x, y),
+            Ask::CancelDrag => self.end_drag(),
+            Ask::Close(_) | Ask::Menu(..) | Ask::Stop | Ask::Drag(..) => {}
+        }
+    }
+
+    /// Shows where a dragged tab would land.
+    fn drag(&mut self, window: WindowId, x: i32, y: i32) {
+        if self.drag.as_ref().is_none_or(|(tab, _)| *tab != window) {
+            self.care.history.note("dragging", window.0);
+            let label = Ghost::new(&titlebar::title(window), titlebar::dpi(window));
+            self.drag = Some((window, label.ok()));
+        }
+        if let Some((_, Some(label))) = &self.drag {
+            label.follow(x, y);
+        }
+        let landing = self.landing(window, x, y);
+        for bar in &self.bars {
+            let line = landing.filter(|landing| {
+                let stays =
+                    bar.group.contains(window) && !bar.group.would_shift(window, landing.index);
+                landing.strip == bar.strip.id() && !stays
+            });
+            bar.strip.mark(line.map(|landing| landing.line));
+        }
+    }
+
+    fn end_drag(&mut self) {
+        self.drag = None;
+        for bar in &self.bars {
+            bar.strip.mark(None);
+        }
+    }
+
+    /// Where a tab lands if it is dropped here. `None` means outside every strip.
+    fn landing(&self, window: WindowId, x: i32, y: i32) -> Option<Landing> {
+        let under = titlebar::window_at(x, y);
+        let bar = self.bar(under).or_else(|| {
+            // Its own strip reaches a little further, so a tab doesn't fall out by accident.
+            let home = self.bars.iter().find(|bar| bar.group.contains(window))?;
+            let area = home.area()?;
+            let near = layout::scaled(NEAR, titlebar::dpi(home.strip.id()));
+            let inside =
+                |at: i32, start: i32, size: i32| (start - near..start + size + near).contains(&at);
+            let inside = inside(x, area.left, area.width) && inside(y, area.top, area.height);
+            inside.then_some(home)
+        })?;
+        let area = bar.area()?;
+        let tabs = bar.group.tabs();
+        let active = tabs.iter().position(|w| Some(*w) == bar.group.active())?;
+        let dpi = titlebar::dpi(bar.group.active()?);
+        let (index, line) = layout::landing(x - area.left, area.width, tabs.len(), active, dpi);
+        Some(Landing {
+            strip: bar.strip.id(),
+            index,
+            line,
+        })
+    }
+
+    fn drop_tab(&mut self, window: WindowId, x: i32, y: i32) {
+        self.end_drag();
+        let landing = self.landing(window, x, y);
+        // It may have closed during the drag.
+        let Some(home) = self.home(window) else {
+            return;
+        };
+        match landing {
+            Some(landing) if landing.strip == home.strip.id() => {
+                home.group.shift(window, landing.index);
+                self.care.history.note("reordered", window.0);
+            }
+            Some(landing) => self.join(window, landing.strip, landing.index),
+            None => self.drop_outside(window, x, y),
+        }
+    }
+
+    /// Gives a dropped tab its own window, with the strip about where the pointer is. A tab that is
+    /// alone takes its window along.
+    fn drop_outside(&mut self, window: WindowId, x: i32, y: i32) {
+        let Some(home) = self.home(window) else {
+            return;
+        };
+        let alone = home.group.tabs().len() == 1;
+        let space = home.space.and_then(|(_, _, space)| space);
+        let size = home.group.active().and_then(tabs::place);
+        let (Some(size), Some(room)) = (size, titlebar::room_at(x, y)) else {
+            return;
+        };
+        let grip = space.map_or((100, 15), |s| (s.left + 40, s.top + s.height / 2));
+        let area = Area {
+            left: x - grip.0,
+            top: y - grip.1,
+            ..size.area
+        };
+        let area = layout::fit(area, room);
+        if !alone {
+            self.separate(window, area);
+        } else if let Some(tab) = self.care.session.find(window) {
+            let to = Place {
+                shown: Shown::Normal,
+                area,
+            };
+            let moved = self.care.session.move_out(&tab, to).is_ok();
+            let event = if moved { "moved" } else { "moved badly" };
+            self.care.history.note(event, window.0);
+            self.finish_move(tab, State::Normal(area), None);
+        }
+    }
+
+    /// Moves a tab to another strip, in front of the tab at `index` there.
+    fn join(&mut self, window: WindowId, strip: WindowId, index: usize) {
+        let care = &mut self.care;
+        let (mut from, mut to) = (None, None);
+        for bar in &mut self.bars {
+            if bar.group.contains(window) {
+                from = Some(bar);
+            } else if bar.strip.id() == strip {
+                to = Some(bar);
+            }
+        }
+        let (Some(from), Some(to), Some(tab)) = (from, to, care.session.find(window)) else {
+            return;
+        };
+        let Some(old) = to.group.active() else {
+            return;
+        };
+        self.opening.remove(&window);
+        if let Closed::Next(next) = from.group.hand_over(window, &mut to.group, index) {
+            from.match_state(care, next, window, tabs::place_behind);
+        }
+        care.history.note("joined", window.0);
+        to.match_state(care, window, old, tabs::place_at);
+        from.settle(care);
+        let (left, there) = (from.group.active(), titlebar::state(old));
+        self.tidy();
+        self.use_bar(|bar| bar.group.contains(window));
+        if let Some(there) = there {
+            self.finish_move(tab, there, left);
         }
     }
 
@@ -470,6 +622,16 @@ impl App<'_> {
     }
 }
 
+/// Where a dragged tab would go.
+#[derive(Clone, Copy)]
+struct Landing {
+    strip: WindowId,
+    /// In front of the tab at this position, or at the end.
+    index: usize,
+    /// Where the line goes, from the strip's left edge.
+    line: i32,
+}
+
 /// One strip and its tabs.
 struct Bar {
     strip: Strip,
@@ -494,6 +656,14 @@ impl Bar {
             minimized: None,
             arriving: None,
         })
+    }
+
+    /// Where the strip is on the screen.
+    fn area(&self) -> Option<Area> {
+        match titlebar::state(self.strip.id())? {
+            State::Normal(area) => Some(area),
+            State::Maximized(_) | State::Minimized => None,
+        }
     }
 
     /// If the active tab is closing, Windows gives the focus to the tab used last. The right neighbour

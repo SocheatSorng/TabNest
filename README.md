@@ -2,8 +2,8 @@
 
 Windows 11-style tabs for the real Windows 10 File Explorer.
 
-**Status: early development.** Tabs open, close and switch, and folders you open become tabs. The look is
-still rough, and dragging, settings and an installer are missing. The plan is in the
+**Status: early development.** Tabs open, close, switch and can be dragged, and folders you open become
+tabs. The look is still rough, and settings and an installer are missing. The plan is in the
 [spec](docs/spec.md).
 
 ## What it will do
@@ -40,11 +40,15 @@ There is no installer yet. It comes in phase 4.
 | Open a tab | **+** or Ctrl+T, or open any folder |
 | Close a tab | **×**, a middle-click or Ctrl+W |
 | Switch tabs | A click, Ctrl+Tab, Ctrl+Shift+Tab, or Ctrl+1 to Ctrl+8. Ctrl+9 is the last tab |
-| See two folders side by side | Right-click a tab, then **Move to its own window** |
+| Change the order | Drag a tab. A blue line shows where it lands, and Esc cancels |
+| See two folders side by side | Drag a tab out of the strip, or right-click it, then **Move to its own window** |
+| Bring a tab back | Drag it into the other strip |
 | Stop TabNest | Right-click a tab, then **Quit TabNest**, or press Ctrl+C in the terminal |
 
 With many tabs, only the active one shows its whole name, and the **×** disappears. Use a middle-click,
 Ctrl+W or the right-click menu to close one then.
+
+A folder you open joins the window with tabs that you used last.
 
 When TabNest stops, every folder is a normal window again. The shortcuts belong to TabNest only while a
 tab has the focus.

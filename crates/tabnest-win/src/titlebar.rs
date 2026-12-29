@@ -3,17 +3,21 @@
 use crate::explorer::handle;
 use tabnest_core::explorer::WindowId;
 use tabnest_core::layout::Area;
-use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE,
     DwmGetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowRect, GetWindowTextW, HTCAPTION, IsIconic, IsWindowVisible,
-    IsZoomed, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NCHITTEST,
+    GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowRect, GetWindowTextW, HTCAPTION, IsIconic,
+    IsWindowVisible, IsZoomed, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NCHITTEST,
+    WindowFromPoint,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +60,35 @@ fn area(rect: RECT) -> Area {
 pub fn in_front() -> WindowId {
     // SAFETY: takes nothing. There may be none, which gives 0.
     WindowId(unsafe { GetForegroundWindow() }.0 as isize)
+}
+
+/// The top-level window at a point of the screen.
+#[must_use]
+pub fn window_at(x: i32, y: i32) -> WindowId {
+    // SAFETY: takes a plain point.
+    let window = unsafe { WindowFromPoint(POINT { x, y }) };
+    // SAFETY: takes a plain window number, and returns no window for no window.
+    WindowId(unsafe { GetAncestor(window, GA_ROOT) }.0 as isize)
+}
+
+/// The part of the display at a point, or of the nearest one, that the taskbar leaves free.
+#[must_use]
+pub fn room_at(x: i32, y: i32) -> Option<Area> {
+    // SAFETY: takes a plain point.
+    let display = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: u32::try_from(size_of::<MONITORINFO>()).ok()?,
+        ..Default::default()
+    };
+    // SAFETY: `info` is live and states its own size.
+    let known = unsafe { GetMonitorInfoW(display, &raw mut info) }.as_bool();
+    let room = info.rcWork;
+    known.then_some(Area {
+        left: room.left,
+        top: room.top,
+        width: room.right - room.left,
+        height: room.bottom - room.top,
+    })
 }
 
 /// Whether a window is shown at all. A closing window is hidden first, a minimized one is not.

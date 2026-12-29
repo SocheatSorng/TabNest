@@ -20,10 +20,11 @@ use tabnest_win::explorer::{ask_if_folder, is_explorer};
 use tabnest_win::launch;
 use tabnest_win::tabs;
 use tabnest_win::test_hooks::{
-    Button, Elsewhere, Shortcut, click_strip, explorer_windows_on_taskbar, is_claimed, order,
-    press_claimed, screen_colours, strip_of, strips_of, tabs_in, window_at,
+    Button, Elsewhere, End, Shortcut, click_strip, drag, explorer_windows_on_taskbar, is_claimed,
+    is_escape_claimed, let_go, order, press_claimed, press_claimed_escape, screen_colours,
+    strip_of, strips_of, tab_order, tabs_in, window_at,
 };
-use tabnest_win::titlebar::{State, dpi, in_front as focused, state};
+use tabnest_win::titlebar::{State, dpi, in_front as focused, room_at, state};
 
 const T: u16 = 0x54;
 const TAB: u16 = 0x09;
@@ -183,6 +184,28 @@ impl Host {
         assert!((0..3).any(|_| shortcut.press()));
         let strip = self.strip_id().unwrap().0;
         choose(self.0.id(), strip, x, letter).unwrap();
+    }
+
+    /// Which windows this strip shows, from left to right.
+    fn order(&self) -> Vec<WindowId> {
+        self.strip_id()
+            .map_or(vec![], |(strip, _)| tab_order(strip))
+    }
+
+    /// Drags a tab to a point of the screen.
+    fn drag(&self, shortcut: &Shortcut, tab: usize, count: usize, to: (i32, i32), end: End) {
+        assert!((0..3).any(|_| shortcut.press()));
+        let strip = self.strip_id().unwrap().0;
+        drag(self.0.id(), strip, self.tab(tab, count).0 + 15, to, end).unwrap();
+    }
+
+    /// The point on the screen just inside the left edge of a tab.
+    fn before(&self, tab: usize, count: usize) -> (i32, i32) {
+        let strip = self.strip().unwrap();
+        (
+            strip.left + i32::from(self.tab(tab, count).0) + 5,
+            strip.top + 10,
+        )
     }
 
     fn click(&self, shortcut: &Shortcut, x: u16, button: Button) {
@@ -927,6 +950,108 @@ fn every_window_with_tabs_has_its_own_strip() {
     soon("a crash gives all back", || {
         explorer_windows_on_taskbar(&com) == Ok(before + 3)
     });
+}
+
+/// Dragged with messages, so the owner's mouse pointer stays where it is.
+#[test]
+fn tabs_can_be_dragged() {
+    let com = Com::start().unwrap();
+    let before = settled_taskbar(&com);
+    let windows = [(); 3].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for window in &windows {
+        window.move_to(20, 20).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("drag").unwrap();
+    let mut host = Host::start(&data, &ids);
+    soon("grouped", || {
+        host.strip_is_on(ids[0]) && host.order() == ids
+    });
+
+    // Within the strip. The dragged tab is shown, as after a click.
+    let (left, y) = host.before(0, 3);
+    let after_all = (left + 3 * i32::from(host.tab(0, 3).1) - 20, y);
+    host.drag(&shortcut, 0, 3, after_all, End::Drop);
+    let moved = [ids[1], ids[2], ids[0]];
+    soon("the first tab went last", || {
+        host.order() == moved && focused() == ids[0]
+    });
+
+    // Esc takes it back, and letting go after that does nothing. Nothing moves before the drop.
+    host.drag(&shortcut, 2, 3, (left + 40, y), End::Hold);
+    std::thread::sleep(Duration::from_millis(300));
+    picture("dragging", ids[0]);
+    assert_eq!(host.order(), moved, "it moved before the drop");
+    assert!(press_claimed_escape(), "Esc wasn't claimed");
+    soon("Esc given back", || !is_escape_claimed());
+    let_go(host.strip_id().unwrap().0).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(host.order(), moved, "Esc didn't stop it");
+    assert_eq!(explorer_windows_on_taskbar(&com), Ok(before + 1));
+
+    // Out of the strip: a window of its own, where it was dropped and with the same size.
+    host.drag(&shortcut, 1, 3, (500, 300), End::Drop);
+    soon("it has its own strip", || {
+        focused() == ids[2]
+            && host.on(ids[2]).has_tabs(1)
+            && host.strip_shows(ids[2])
+            && host.on(ids[1]).order() == [ids[1], ids[0]]
+    });
+    let Some(State::Normal(own)) = state(ids[2]) else {
+        panic!("not a normal window")
+    };
+    assert_eq!((own.width, own.height), (700, 450));
+    assert!(
+        (own.left..own.left + 200).contains(&500),
+        "not at the pointer: {own:?}"
+    );
+    assert_eq!(left_of(ids[0]), 20, "the others moved");
+    soon("two buttons", || {
+        explorer_windows_on_taskbar(&com) == Ok(before + 2)
+    });
+
+    // Its only tab takes the window along, also to another display.
+    let other = [-600, 1500].into_iter().find(|x| {
+        room_at(*x, 300).is_some_and(|room| (room.left..room.left + room.width).contains(x))
+    });
+    let x = other.unwrap_or(560);
+    println!("another display: {}", other.is_some());
+    host.on(ids[2]).drag(&shortcut, 0, 1, (x, 250), End::Drop);
+    soon("the window came along", || {
+        (x - 200..x).contains(&left_of(ids[2])) && host.strip_is_on(ids[2])
+    });
+    assert!(host.has_tabs(1));
+
+    // Into the other strip, between its two tabs.
+    let to = host.on(ids[1]).before(1, 2);
+    host.on(ids[2]).drag(&shortcut, 0, 1, to, End::Drop);
+    soon("it joined between them", || {
+        host.on(ids[2]).order() == [ids[1], ids[2], ids[0]]
+            && focused() == ids[2]
+            && state(ids[2]) == state(ids[0])
+            && host.strip_shows(ids[2])
+    });
+    assert_eq!(strips_of(host.0.id()).len(), 1, "an empty strip stayed");
+    soon("one button", || {
+        explorer_windows_on_taskbar(&com) == Ok(before + 1)
+    });
+
+    // A crash in the middle of a drag still gives everything back.
+    host.drag(&shortcut, 0, 3, (500, 300), End::Hold);
+    soon("dragging", is_escape_claimed);
+    host.0.kill().unwrap();
+    soon("a crash gives all back", || {
+        explorer_windows_on_taskbar(&com) == Ok(before + 3)
+    });
+}
+
+fn left_of(window: WindowId) -> i32 {
+    match state(window) {
+        Some(State::Normal(at)) => at.left,
+        _ => i32::MIN,
+    }
 }
 
 /// Average use of one processor core in percent, and memory in MB, of `TabNest` and its guard while

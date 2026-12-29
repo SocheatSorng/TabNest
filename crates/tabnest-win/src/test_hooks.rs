@@ -19,7 +19,7 @@ use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, TreeScope_
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_CONTROL,
     MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL,
-    VK_F24, VK_SHIFT,
+    VK_ESCAPE, VK_F24, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::IWebBrowser2;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -28,8 +28,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetTopWindow, GetWindow, GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE,
     PeekMessageW, PostMessageW, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
     SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, WM_CHAR, WM_CLOSE, WM_HOTKEY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT, WM_RBUTTONUP,
-    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WindowFromPoint,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
+    WM_RBUTTONUP, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WindowFromPoint,
 };
 use windows::core::{BSTR, Interface, Result, w};
 
@@ -308,13 +308,17 @@ pub fn announce_taskbar(process: u32) -> Result<()> {
 /// How many tabs a strip shows. `None` if it doesn't answer.
 #[must_use]
 pub fn tabs_in(strip: WindowId) -> Option<usize> {
+    ask_strip(strip, 0)
+}
+
+fn ask_strip(strip: WindowId, what: usize) -> Option<usize> {
     let mut count = 0;
     // SAFETY: the message carries nothing, and `count` is a live out-pointer.
     let answered = unsafe {
         SendMessageTimeoutW(
             handle(strip),
             crate::strip::COUNT_TABS,
-            WPARAM(0),
+            WPARAM(what),
             LPARAM(0),
             SMTO_ABORTIFHUNG,
             200,
@@ -322,6 +326,85 @@ pub fn tabs_in(strip: WindowId) -> Option<usize> {
         )
     };
     (answered.0 != 0).then_some(count)
+}
+
+/// Which windows a strip shows, from left to right.
+#[must_use]
+pub fn tab_order(strip: WindowId) -> Vec<WindowId> {
+    let count = tabs_in(strip).unwrap_or(0);
+    let order = (1..=count).filter_map(|tab| ask_strip(strip, tab));
+    order.map(|tab| WindowId(tab.cast_signed())).collect()
+}
+
+/// How a test ends a drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Drop,
+    /// The button stays down, so the test can look, press Esc or let go later.
+    Hold,
+}
+
+/// Drags what is at `from` in a strip to a point of the screen, without moving the mouse pointer. Call
+/// right after `Shortcut::press`, as for a click.
+///
+/// # Errors
+/// If the strip is gone.
+pub fn drag(process: u32, strip: WindowId, from: u16, to: (i32, i32), end: End) -> Result<()> {
+    let Some(State::Normal(at)) = crate::titlebar::state(strip) else {
+        return Err(E_INVALIDARG.into());
+    };
+    // SAFETY: takes a plain process number.
+    let _ = unsafe { AllowSetForegroundWindow(process) };
+    let held = WPARAM(crate::strip::LEFT_HELD);
+    let half = |n: i32| u32::from(i16::try_from(n).unwrap_or(0).cast_unsigned());
+    let send = |message, x: i32, y: i32| {
+        let point = LPARAM((half(y) << 16 | half(x)).cast_signed() as isize);
+        // SAFETY: these messages carry only a point.
+        unsafe { PostMessageW(Some(handle(strip)), message, held, point) }
+    };
+    let (from, to) = (i32::from(from), (to.0 - at.left, to.1 - at.top));
+    send(WM_LBUTTONDOWN, from, 10)?;
+    for step in 1..=8 {
+        std::thread::sleep(Duration::from_millis(15));
+        let part = |a: i32, b: i32| a + (b - a) * step / 8;
+        send(WM_MOUSEMOVE, part(from, to.0), part(10, to.1))?;
+    }
+    if end == End::Drop {
+        send(WM_LBUTTONUP, to.0, to.1)?;
+    }
+    Ok(())
+}
+
+/// Lets go of the button at a point of the screen.
+///
+/// # Errors
+/// If the strip is gone.
+pub fn let_go(strip: WindowId) -> Result<()> {
+    // SAFETY: the message carries only a point.
+    unsafe { PostMessageW(Some(handle(strip)), WM_LBUTTONUP, WPARAM(0), LPARAM(0)) }
+}
+
+/// Presses Esc, but only while a drag has claimed it, so the owner's programs never receive it.
+/// Returns whether it was pressed.
+#[must_use]
+pub fn press_claimed_escape() -> bool {
+    let claimed = is_escape_claimed();
+    if claimed {
+        send(&[VK_ESCAPE]);
+    }
+    claimed
+}
+
+/// Whether some program has claimed Esc.
+#[must_use]
+pub fn is_escape_claimed() -> bool {
+    // SAFETY: belongs to this thread, and is given back at once.
+    let free = unsafe { RegisterHotKey(None, 3, MOD_NOREPEAT, u32::from(VK_ESCAPE.0)) }.is_ok();
+    if free {
+        // SAFETY: removes the shortcut registered above.
+        let _ = unsafe { UnregisterHotKey(None, 3) };
+    }
+    !free
 }
 
 /// A mouse button, pressed and let go in one spot.

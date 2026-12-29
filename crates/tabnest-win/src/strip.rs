@@ -2,7 +2,7 @@
 //! takes the focus, and only ever sees clicks on itself.
 
 use crate::explorer::handle;
-use crate::shortcuts::{Shortcuts, asked};
+use crate::shortcuts::{ESCAPE, Shortcuts, asked, claim_escape};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -22,12 +22,12 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow,
-    GetWindow, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IsWindowVisible,
-    LoadCursorW, MA_NOACTIVATE, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
-    WM_CAPTURECHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEACTIVATE, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    GetSystemMetrics, GetWindow, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
+    IsWindowVisible, LoadCursorW, MA_NOACTIVATE, RegisterClassW, RegisterWindowMessageW, SM_CXDRAG,
+    SM_CYDRAG, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
+    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -42,6 +42,11 @@ const BACK: COLORREF = COLORREF(0x00D8_D8D8);
 /// The lines between tabs.
 const LINE: COLORREF = COLORREF(0x00B0_B0B0);
 const ACTIVE: COLORREF = COLORREF(0x00FF_FFFF);
+/// In a mouse message: the left button is down.
+pub(crate) const LEFT_HELD: usize = 1;
+
+/// Windows 10's usual blue, for the line where a dragged tab lands.
+const MARK: COLORREF = COLORREF(0x00D4_7800);
 const TEXT: COLORREF = COLORREF(0x0020_2020);
 
 /// What the user asked for. It names the window that was drawn there, never a position, so a tab that
@@ -56,8 +61,14 @@ pub enum Ask {
     Pick(Pick),
     /// A right-click at this point of the screen, on a tab or on the rest of the strip.
     Menu(Option<WindowId>, i32, i32),
-    /// The tab becomes a normal window again.
+    /// The tab gets a window of its own.
     MoveOut(WindowId),
+    /// The tab is being dragged, and the pointer is at this point of the screen.
+    Drag(WindowId, i32, i32),
+    /// The tab was let go here.
+    Drop(WindowId, i32, i32),
+    /// The drag ended without a drop.
+    CancelDrag,
     Stop,
 }
 
@@ -79,6 +90,18 @@ struct Shared {
     /// What happens if the button is let go in the same spot.
     pressed: Option<Ask>,
     new_taskbar: bool,
+    held: Option<Held>,
+    /// Where to draw the line that shows where a dragged tab lands.
+    mark: Option<i32>,
+}
+
+/// A tab with the left button held down on it.
+struct Held {
+    window: WindowId,
+    /// Where the button went down, on the screen.
+    from: (i32, i32),
+    /// Moved far enough to be a drag. Before that it's a click.
+    dragging: bool,
 }
 
 impl Shared {
@@ -97,6 +120,49 @@ impl Shared {
 
     fn has(&self, window: WindowId) -> bool {
         self.view.tabs.iter().any(|(tab, _)| *tab == window)
+    }
+
+    /// The pointer moved while the button is held. Returns whether a drag starts now.
+    fn moved(&mut self, (x, y): (i32, i32), (far_x, far_y): (i32, i32)) -> bool {
+        let Some(held) = &mut self.held else {
+            return false;
+        };
+        let near = (x - held.from.0).abs() < far_x && (y - held.from.1).abs() < far_y;
+        if near && !held.dragging {
+            return false;
+        }
+        let starts = !std::mem::replace(&mut held.dragging, true);
+        let ask = Ask::Drag(held.window, x, y);
+        // Only the last position counts, so a slow moment can't pile up work.
+        match self.asks.last_mut() {
+            Some(last @ Ask::Drag(..)) => *last = ask,
+            _ => self.asks.push(ask),
+        }
+        starts
+    }
+
+    /// Ends a drag, if there is one, with a drop or without. Returns whether there was one.
+    fn end_drag(&mut self, drop_at: Option<(i32, i32)>) -> bool {
+        let Some(held) = self.held.take().filter(|held| held.dragging) else {
+            return false;
+        };
+        self.asks.push(match drop_at {
+            Some((x, y)) => Ask::Drop(held.window, x, y),
+            None => Ask::CancelDrag,
+        });
+        true
+    }
+
+    /// Remembers the tab under the button that just went down, but not on its ×.
+    fn hold(&mut self, point: LPARAM, from: (i32, i32)) {
+        self.held = match self.left(point) {
+            Some(Ask::Show(window)) => Some(Held {
+                window,
+                from,
+                dragging: false,
+            }),
+            _ => None,
+        };
     }
 
     /// What the left button does at a point.
@@ -270,6 +336,17 @@ impl Strip {
         let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
     }
 
+    /// Shows where a dragged tab would land, or stops showing it.
+    pub fn mark(&self, line: Option<i32>) {
+        let changed = with(self.window, |shared| {
+            std::mem::replace(&mut shared.mark, line) != line
+        });
+        if changed {
+            // SAFETY: our own live window.
+            let _ = unsafe { InvalidateRect(Some(self.window), None, false) };
+        }
+    }
+
     /// Whether Explorer has restarted and made a new taskbar since the last call.
     #[must_use]
     pub fn taskbar_is_new(&self) -> bool {
@@ -347,29 +424,53 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
     match message {
         WM_PAINT => paint(window),
         WM_MOUSEACTIVATE => return LRESULT(isize::try_from(MA_NOACTIVATE).unwrap_or_default()),
-        WM_LBUTTONDOWN => press(window, |shared| shared.left(l)),
+        WM_LBUTTONDOWN => {
+            press(window, |shared| shared.left(l));
+            let from = on_screen(window, l);
+            with(window, |shared| shared.hold(l, from));
+        }
+        // The button went up without a word to us, for example while a prompt covered the screen.
+        WM_MOUSEMOVE if w.0 & LEFT_HELD == 0 => end_drag(window, None),
+        WM_MOUSEMOVE => {
+            let at = on_screen(window, l);
+            if with(window, |shared| shared.moved(at, drag_distance())) {
+                claim_escape(window, true);
+            }
+        }
         WM_MBUTTONDOWN => press(window, |shared| shared.middle(l)),
-        WM_LBUTTONUP => let_go(window, |shared| shared.left(l)),
+        WM_LBUTTONUP => {
+            // First, because letting go also reports that the mouse was lost, which would cancel it.
+            end_drag(window, Some(on_screen(window, l)));
+            let_go(window, |shared| shared.left(l));
+        }
         WM_MBUTTONUP => let_go(window, |shared| shared.middle(l)),
-        WM_CAPTURECHANGED => with(window, |shared| shared.pressed = None),
+        WM_CAPTURECHANGED => {
+            end_drag(window, None);
+            with(window, |shared| shared.pressed = None);
+        }
+        WM_HOTKEY if w.0 == ESCAPE => {
+            end_drag(window, None);
+            // SAFETY: takes nothing. It fails harmlessly if nothing was captured.
+            let _ = unsafe { ReleaseCapture() };
+        }
         WM_HOTKEY => {
             let front = crate::titlebar::in_front();
             shortcut(w.0, front);
         }
         WM_RBUTTONUP => {
-            let (x, y) = position(l);
-            let mut point = POINT { x, y };
-            // SAFETY: our own live window and a live point.
-            let _ = unsafe { ClientToScreen(window, &raw mut point) };
+            let (x, y) = on_screen(window, l);
             with(window, |shared| {
-                let ask = Ask::Menu(shared.tab_at(l), point.x, point.y);
+                let ask = Ask::Menu(shared.tab_at(l), x, y);
                 shared.asks.push(ask);
             });
         }
         #[cfg(feature = "test-hooks")]
         COUNT_TABS => {
-            let count = with(window, |shared| shared.view.tabs.len());
-            return LRESULT(isize::try_from(count).unwrap_or(-1));
+            // 0 asks how many tabs there are, and 1 or more which window that tab is.
+            return LRESULT(with(window, |shared| match w.0.checked_sub(1) {
+                None => isize::try_from(shared.view.tabs.len()).unwrap_or(-1),
+                Some(tab) => shared.window(tab).map_or(0, |window| window.0),
+            }));
         }
         other if other != 0 && other == taskbar_message() => {
             with(window, |shared| shared.new_taskbar = true);
@@ -378,6 +479,28 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
         _ => return unsafe { DefWindowProcW(window, message, w, l) },
     }
     LRESULT(0)
+}
+
+fn end_drag(window: HWND, drop_at: Option<(i32, i32)>) {
+    if with(window, |shared| shared.end_drag(drop_at)) {
+        claim_escape(window, false);
+    }
+}
+
+/// How far the pointer must move with the button down before Windows calls it a drag.
+fn drag_distance() -> (i32, i32) {
+    // SAFETY: reads one number.
+    let far = |which| unsafe { GetSystemMetrics(which) }.max(1);
+    (far(SM_CXDRAG), far(SM_CYDRAG))
+}
+
+/// A mouse message's position on the screen.
+fn on_screen(window: HWND, point: LPARAM) -> (i32, i32) {
+    let (x, y) = position(point);
+    let mut point = POINT { x, y };
+    // SAFETY: our own live window and a live point.
+    let _ = unsafe { ClientToScreen(window, &raw mut point) };
+    (point.x, point.y)
 }
 
 /// The key can reach another of our strips, just after the focus went from one to the other. So it
@@ -508,6 +631,18 @@ fn draw(canvas: HDC, shared: &Shared, height: i32) {
         };
         FillRect(canvas, &raw const area, back);
         write("+", area, DT_CENTER);
+        if let Some(at) = shared.mark {
+            let thick = scaled(3, view.dpi);
+            let left = (at - thick / 2).clamp(0, (shared.width - thick).max(0));
+            let area = RECT {
+                left,
+                right: left + thick,
+                ..area
+            };
+            let brush = CreateSolidBrush(MARK);
+            FillRect(canvas, &raw const area, brush);
+            let _ = DeleteObject(brush.into());
+        }
         SelectObject(canvas, old_font);
         let _ = DeleteObject(font.into());
         let _ = DeleteObject(back.into());
@@ -628,6 +763,32 @@ mod tests {
             left
         };
         assert_eq!(left, [], "old pixels");
+    }
+
+    #[test]
+    fn a_shaky_click_is_not_a_drag() {
+        let far = (4, 4);
+        let mut strip = strip();
+        assert!(!strip.moved((500, 500), far), "nothing is held");
+        strip.hold(at(190, 5), (690, 5));
+        assert!(!strip.moved((800, 5), far), "held on the ×");
+
+        strip.hold(at(210, 5), (710, 5));
+        assert!(!strip.moved((713, 2), far));
+        assert!(!strip.end_drag(Some((713, 2))), "that was a click");
+        assert_eq!(strip.asks, []);
+
+        strip.hold(at(210, 5), (710, 5));
+        assert!(strip.moved((714, 5), far), "starts");
+        assert!(!strip.moved((720, 5), far), "goes on");
+        assert!(
+            !strip.moved((711, 5), far),
+            "goes on, also back at the start"
+        );
+        assert_eq!(strip.asks, [Ask::Drag(B, 711, 5)]);
+        assert!(strip.end_drag(Some((711, 6))));
+        assert!(!strip.end_drag(None), "ends once");
+        assert_eq!(strip.asks, [Ask::Drag(B, 711, 5), Ask::Drop(B, 711, 6)]);
     }
 
     #[test]
