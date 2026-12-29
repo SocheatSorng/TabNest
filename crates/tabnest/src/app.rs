@@ -9,11 +9,12 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::{Change, Signal, Tracker, WindowId};
 use tabnest_core::group::{Closed, Group};
+use tabnest_core::history::History;
 use tabnest_core::layout::{self, Area};
 use tabnest_core::recovery::Identity;
 use tabnest_win::events::Watcher;
 use tabnest_win::explorer::{ask_if_folder, is_explorer};
-use tabnest_win::strip::{Click, Strip, View};
+use tabnest_win::strip::{Ask, Strip, View};
 use tabnest_win::tabs;
 use tabnest_win::titlebar::{self, State};
 
@@ -32,20 +33,20 @@ const ARRIVING: Duration = Duration::from_secs(1);
 /// How often to look for that answer. Only used while a window is opening.
 const SOON: Duration = Duration::from_millis(5);
 
-/// Why the tabs ended, when nothing went wrong.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ended {
-    LastTabClosed,
-    /// The user right-clicked the strip.
-    Stopped,
-}
-
-/// Groups `windows` and runs until their last tab closes or the strip is right-clicked.
+/// Groups `windows`, if any, and every folder opened later. Runs until the strip is right-clicked, also
+/// while no folder is open. `open_new` opens the window for a new tab.
+///
+/// `history` holds the last events, to explain it if something goes wrong.
 ///
 /// # Errors
 /// If a window can't be taken into care, or the strip can't be made.
-pub fn run(folder: &Path, windows: &[WindowId]) -> io::Result<Ended> {
-    let group = Group::new(windows).ok_or(io::ErrorKind::InvalidInput)?;
+pub fn run(
+    folder: &Path,
+    windows: &[WindowId],
+    open_new: &dyn Fn() -> io::Result<()>,
+    history: &mut History,
+) -> io::Result<()> {
+    let group = Group::new(windows);
     let watcher = Watcher::start().map_err(io::Error::other)?;
     let mut session = Session::start(folder)?;
     for window in group.tabs() {
@@ -61,6 +62,8 @@ pub fn run(folder: &Path, windows: &[WindowId]) -> io::Result<Ended> {
         opening: HashMap::new(),
         arriving: None,
         calm: false,
+        open_new,
+        history,
     };
     let mut tracker = Tracker::new(windows.iter().copied());
     let (answers, answered) = mpsc::channel();
@@ -70,7 +73,15 @@ pub fn run(folder: &Path, windows: &[WindowId]) -> io::Result<Ended> {
     loop {
         // Everything heard is handled first and drawn once, so a fast drag can't pile up work.
         let mut stale = false;
-        for (window, signal) in watcher.wait(if app.opening.is_empty() { IDLE } else { SOON }) {
+        let heard = watcher.wait(if app.opening.is_empty() { IDLE } else { SOON });
+        if heard.iter().any(|(_, signal)| *signal == Signal::Focused) {
+            // First, so another program gets its keys back as soon as it has the focus.
+            app.claim_shortcuts();
+        }
+        for (window, signal) in heard {
+            if signal == Signal::Focused {
+                app.history.note("focused", window.0);
+            }
             // Any program getting the focus can change what the strip should lie in front of.
             stale |= signal == Signal::Focused;
             if let Some(change) = tracker.handle(window, signal, || is_explorer(window)) {
@@ -79,29 +90,22 @@ pub fn run(folder: &Path, windows: &[WindowId]) -> io::Result<Ended> {
                     app.receive(window);
                     ask_if_folder(window, OPENING, answers.clone());
                 }
-                if !app.handle(window, change)? {
-                    return Ok(Ended::LastTabClosed);
-                }
+                app.handle(window, change)?;
             }
         }
         for (window, is_folder) in answered.try_iter() {
             let before = app.opening.remove(&window);
-            if let (false, Some(before)) = (is_folder, before)
-                && !app.send_back(window, before)?
-            {
-                return Ok(Ended::LastTabClosed);
+            if let (false, Some(before)) = (is_folder, before) {
+                app.send_back(window, before)?;
             }
             stale = true;
         }
-        for click in app.strip.clicks() {
-            match click {
-                Click::Tab(index) => {
-                    if let Some(window) = app.group.tabs().get(index).copied() {
-                        app.switch_to(window);
-                    }
-                }
-                Click::Stop => return Ok(Ended::Stopped),
+        for ask in app.strip.asks() {
+            if ask == Ask::Stop {
+                app.history.note("asked to stop", 0);
+                return Ok(());
             }
+            app.answer(ask);
             stale = true;
         }
         new_taskbar |= app.strip.taskbar_is_new();
@@ -115,12 +119,13 @@ pub fn run(folder: &Path, windows: &[WindowId]) -> io::Result<Ended> {
         if stale || updated.elapsed() >= IDLE {
             app.calm = !stale && app.opening.is_empty();
             app.update();
+            app.claim_shortcuts();
             updated = Instant::now();
         }
     }
 }
 
-struct App {
+struct App<'a> {
     session: Session,
     strip: Strip,
     group: Group,
@@ -131,45 +136,106 @@ struct App {
     /// When the group was last minimized.
     minimized: Option<Instant>,
     /// New tabs that Explorer hasn't told us about yet, and the tab that was active before each.
-    opening: HashMap<WindowId, WindowId>,
+    opening: HashMap<WindowId, Option<WindowId>>,
     /// A new tab on its way to the group, the state it will have there, and since when.
     arriving: Option<(WindowId, State, Instant)>,
     /// Nothing is happening, so there is time to ask Explorer things.
     calm: bool,
+    open_new: &'a dyn Fn() -> io::Result<()>,
+    history: &'a mut History,
 }
 
-impl App {
-    /// Returns false when the last tab has closed.
-    fn handle(&mut self, window: WindowId, change: Change) -> io::Result<bool> {
+impl App<'_> {
+    fn handle(&mut self, window: WindowId, change: Change) -> io::Result<()> {
         match change {
-            Change::Closed if self.group.contains(window) => {
+            Change::Closed => {
+                self.history.note("closed", window.0);
+                self.opening.remove(&window);
+                let closed = self.group.close(window);
+                if let Closed::Next(next) = closed {
+                    // Still known here, so the next tab can take over how it was shown.
+                    self.match_state(next, window, tabs::place_behind);
+                    self.focus(next);
+                }
                 self.session.forget(window)?;
-                match self.group.close(window) {
-                    Closed::Last => return Ok(false),
-                    Closed::Next(next) => {
-                        self.focus(next);
-                        self.settle();
-                    }
-                    Closed::Quiet => {}
+                if closed != Closed::Quiet {
+                    self.settle();
                 }
             }
-            // Chosen in Alt+Tab, for example.
+            // Chosen in Alt+Tab, for example, or by Windows because the active tab closed.
             Change::Focused => {
-                let old = self.group.active();
+                let Some(old) = self.group.active() else {
+                    return Ok(());
+                };
                 if window != old && self.group.contains(window) && self.is_minimizing(old) {
                     // Windows chose this tab, not the user. The whole group goes down.
-                    return Ok(true);
+                    return Ok(());
                 }
+                let window = self.next_after(old, window);
                 if self.group.activate(window) {
                     self.match_state(window, old, tabs::place_behind);
                     self.settle();
                 }
             }
-            // It never became a tab.
-            Change::Closed => self.session.forget(window)?,
             Change::Opened | Change::Moved | Change::Renamed => {}
         }
-        Ok(true)
+        Ok(())
+    }
+
+    /// If the active tab is closing, Windows gives the focus to the tab used last. The right neighbour
+    /// gets it instead, if Windows lets us.
+    fn next_after(&self, old: WindowId, chosen: WindowId) -> WindowId {
+        let next = self.group.successor().and_then(|n| self.session.find(n));
+        match next {
+            Some(next)
+                if self.group.contains(chosen)
+                    && !titlebar::is_shown(old)
+                    && tabs::focus(&next) =>
+            {
+                next.window
+            }
+            _ => chosen,
+        }
+    }
+
+    /// Does what the user asked for on the strip or with a shortcut.
+    fn answer(&mut self, ask: Ask) {
+        match ask {
+            Ask::Show(window) => self.switch_to(window),
+            Ask::Pick(pick) => {
+                if let Some(window) = self.group.pick(pick) {
+                    self.switch_to(window);
+                }
+            }
+            Ask::Close(window) if self.group.contains(window) => {
+                // The neighbour comes first, so nothing else shows in between.
+                if self.group.active() == Some(window)
+                    && let Some(next) = self.group.successor()
+                {
+                    self.switch_to(next);
+                }
+                // It stays a tab until it has really closed, because it may ask something first.
+                let asked = self.session.find(window).is_some_and(|i| tabs::close(&i));
+                let event = if asked {
+                    "asked to close"
+                } else {
+                    "already gone"
+                };
+                self.history.note(event, window.0);
+            }
+            Ask::New => {
+                let opened = (self.open_new)().is_ok();
+                let event = if opened { "new tab" } else { "new tab failed" };
+                self.history.note(event, 0);
+            }
+            Ask::Close(_) | Ask::Stop => {}
+        }
+    }
+
+    /// The shortcuts belong to the tabs only while one of them has the focus.
+    fn claim_shortcuts(&mut self) {
+        let ours = self.group.contains(titlebar::in_front());
+        self.strip.claim_shortcuts(ours);
     }
 
     fn is_minimizing(&mut self, active: WindowId) -> bool {
@@ -191,9 +257,14 @@ impl App {
         if self.group.contains(window) || self.session.adopt(window).is_err() {
             return;
         }
+        self.history.note("opened", window.0);
         let old = self.group.active();
         self.opening.insert(window, old);
         self.group.open(window);
+        let Some(old) = old else {
+            self.settle();
+            return;
+        };
         // It must not go behind the old tab even for a moment, so its order stays as it is.
         self.arriving = self
             .request_state(window, old, tabs::place_at)
@@ -203,19 +274,23 @@ impl App {
             tabs::put_behind(&old, &new);
         }
         self.focus(window);
+        self.uncover(window);
         self.settle();
     }
 
-    /// Undoes `receive` for a window that isn't a folder. Returns false if no tab is left.
-    fn send_back(&mut self, window: WindowId, before: WindowId) -> io::Result<bool> {
+    /// Undoes `receive` for a window that isn't a folder.
+    fn send_back(&mut self, window: WindowId, before: Option<WindowId>) -> io::Result<()> {
+        self.history.note("not a folder", window.0);
         let closed = self.group.close(window);
         self.session.release(window)?;
-        if let Closed::Next(_) = closed {
+        if closed != Closed::Quiet {
             // The window keeps the focus: the user just opened it.
-            self.group.activate(before);
+            if let Some(before) = before {
+                self.group.activate(before);
+            }
             self.settle();
         }
-        Ok(closed != Closed::Last)
+        Ok(())
     }
 
     /// Whether the active tab is still on its way to the group. Until it is there, nothing may line
@@ -231,8 +306,11 @@ impl App {
     }
 
     fn switch_to(&mut self, window: WindowId) {
+        self.history.note("switched to", window.0);
         let old = self.group.active();
-        if self.group.activate(window) {
+        if let Some(old) = old
+            && self.group.activate(window)
+        {
             self.match_state(window, old, tabs::place_behind);
             self.focus(window);
             self.settle();
@@ -260,7 +338,9 @@ impl App {
         old: WindowId,
         place: fn(&Identity, &Identity),
     ) -> Option<State> {
-        let wanted = titlebar::state(old)?;
+        // A tab that has just closed is remembered as it was last seen.
+        let last = self.followed.filter(|(window, _)| *window == old);
+        let wanted = titlebar::state(old).or(last.map(|(_, state)| state))?;
         let now = titlebar::state(new)?;
         let old_id = self.session.find(old)?;
         if wanted == now || wanted == State::Minimized {
@@ -279,13 +359,19 @@ impl App {
     }
 
     fn focus(&self, window: WindowId) {
+        if titlebar::state(window) == Some(State::Minimized) {
+            return;
+        }
         // Refused only if the user has just clicked elsewhere, and then their click should win.
         let _ = self.session.find(window).is_some_and(|i| tabs::focus(&i));
     }
 
     /// Makes everything fit the active tab: one taskbar button, the others behind it, the strip.
     fn settle(&mut self) {
-        let active = self.group.active();
+        let Some(active) = self.group.active() else {
+            self.update();
+            return;
+        };
         // Windows can close at any moment, so a failure here only means that window is gone.
         let _ = self.session.set_button(active, true);
         for other in self.group.others() {
@@ -295,15 +381,45 @@ impl App {
         self.update();
     }
 
+    /// Makes sure no other tab covers the active one. Windows sometimes ignores `put_behind` while a
+    /// window is still opening, although it says that it worked.
+    fn uncover(&mut self, active: WindowId) {
+        let above = tabs::in_front_of(active).into_iter();
+        let covering: Vec<_> = above.filter(|w| self.group.contains(*w)).collect();
+        let Some(first) = covering.first() else {
+            return;
+        };
+        self.history.note("covered by", first.0);
+        if titlebar::in_front() == active {
+            if let Some(active) = self.session.find(active) {
+                tabs::raise(&active);
+            }
+            return;
+        }
+        // Another program has the focus, and raising our tab could cover its window.
+        for tab in covering.iter().filter_map(|w| self.session.find(*w)) {
+            tabs::lower(&tab);
+        }
+    }
+
     fn update(&mut self) {
-        let active = self.group.active();
+        let Some(active) = self.group.active() else {
+            self.followed = None;
+            self.hide_strip("no tabs");
+            return;
+        };
         let Some(state) = titlebar::state(active) else {
+            self.history.note("active tab gone", active.0);
             return;
         };
         if self.is_arriving(active, state) {
+            self.history.note("arriving", active.0);
             return;
         }
         self.follow(active, state);
+        if state != State::Minimized {
+            self.uncover(active);
+        }
         let place = match state {
             State::Minimized => None,
             State::Normal(window) | State::Maximized(window) => {
@@ -317,16 +433,26 @@ impl App {
         let dpi = titlebar::dpi(active);
         let count = self.group.tabs().len();
         let Some(area) = place.and_then(|free| layout::strip(free, count, dpi)) else {
-            self.strip.hide();
+            self.hide_strip("no room");
             return;
         };
         let tabs = self.group.tabs();
         let view = View {
-            names: tabs.iter().map(|w| titlebar::title(*w)).collect(),
+            tabs: tabs.iter().map(|w| (*w, titlebar::title(*w))).collect(),
             active: tabs.iter().position(|w| *w == active).unwrap_or(0),
             dpi,
         };
-        self.strip.show(area, &view, active);
+        let event = if self.strip.show(area, &view, active) {
+            "strip lifted over"
+        } else {
+            "strip on"
+        };
+        self.history.note(event, active.0);
+    }
+
+    fn hide_strip(&mut self, why: &'static str) {
+        self.strip.hide();
+        self.history.note(why, 0);
     }
 
     /// Asks Explorer only when the size may have changed the answer, not on every move.

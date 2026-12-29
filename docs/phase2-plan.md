@@ -1,15 +1,15 @@
 # Phase 2 plan: tabs
 
-Status: proposed on 2026-12-29, waiting for the owner's approval.
-Spec: [spec.md](spec.md). Results so far: [phase1-plan.md](phase1-plan.md). Tasks go to PhaseBoard,
-key TABN, once this is approved.
+Status: approved by the owner on 2026-12-29, with all three proposals.
+Spec: [spec.md](spec.md). Results so far: [phase1-plan.md](phase1-plan.md). Tasks are tracked in PhaseBoard,
+key TABN.
 
 ## Goal
 
 The owner can use one Explorer window with tabs for a whole day. The strip still looks rough: the final
 look, dragging, dark mode and settings are phases 3 and 4.
 
-## Decisions for the owner
+## Decisions
 
 | # | Question | Proposal |
 |---|---|---|
@@ -26,12 +26,25 @@ opening, because it is the only step where a mistake could close the wrong windo
 |---|---|---|
 | 1 | Keep a short event history for the rare bugs | When the strip ends or stays behind a window, a test shows what happened just before. It holds event names and numbers, never folder names. TABN-13 and TABN-14 are then fixed if they show up |
 | 2 | Keep running without tabs | Closing the last tab removes the strip, and the next opened folder starts a new one. TabNest can start with no folder open |
-| 3 | Close a tab | **×** and middle-click close that tab only. Ctrl+W, which Explorer handles itself, closes the active one. A window that asks something first stays a tab until it is really closed |
+| 3 | Close a tab | **×** and middle-click close that tab only, and Ctrl+W the active one. The right neighbour takes over. A window that asks something first stays a tab until it is really closed |
 | 4 | Open a tab | **+** opens the folder Explorer opens by default, as the last and active tab |
-| 5 | Shortcuts | Ctrl+T, Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+1 to Ctrl+9 (9 is the last tab) work while a tabbed window is in front, and reach other programs untouched the rest of the time |
+| 5 | Shortcuts | Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+1 to Ctrl+9 (9 is the last tab) work while a tabbed window is in front, and reach other programs untouched the rest of the time |
 | 6 | Right-click menu | **Close**, **Move to its own window** and **Quit TabNest**. Right-click no longer stops TabNest at once |
 | 7 | Many tabs | 20 tabs stay usable. CPU use when idle and memory are measured against the spec |
 | 8 | A day of use | The owner uses it for a day and says what gets in the way. Bugs get a test and a fix |
+
+Results so far (2026-12-29, real Explorer windows, release build):
+
+- Task 1: the history led to the cause of TABN-13. Drawing a tab with an empty name crashed TabNest, and
+  a window has no name just after it opens or just before it closes. Fixed, with a test that needs no
+  windows. TABN-14 did not show up, so it stays open.
+- Task 3: when a tab closes, Windows gives the focus to the tab used last, whatever lies behind it. So
+  TabNest switches to the right neighbour first and closes the old tab after that.
+- Task 4: **+** takes 560 to 890 ms, over the 500 ms target. Explorer itself needs most of that to make a
+  window. Starting `explorer.exe` was slower still, so TabNest asks Windows to open the folder.
+- Task 4 also showed a new tab that had the focus but lay behind the old one, when both ran in the main
+  Explorer process. TabNest now checks the order each time and corrects it.
+- Task 5: a switch takes 22 to 150 ms. The shortcuts are given back within 4 ms.
 
 Checkpoints with the owner: after task 5 (a first try with **+**, **×** and shortcuts) and after task 8
 (continue, change or stop).

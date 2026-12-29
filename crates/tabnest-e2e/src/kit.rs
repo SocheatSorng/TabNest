@@ -69,7 +69,11 @@ impl<'a> TestWindow<'a> {
         })
     }
 
-    fn open_with(
+    /// Opens the window in the test's own way. `launch` gets the folder it must show.
+    ///
+    /// # Errors
+    /// If the folder can't be made or the window doesn't appear in time.
+    pub fn open_with(
         com: &'a Com,
         launch: impl FnOnce(&Path) -> std::io::Result<()>,
     ) -> Result<Self, String> {
@@ -198,7 +202,12 @@ impl Drop for DataFolder {
     fn drop(&mut self) {
         // A guard may still be letting go of its lock file.
         wait_for(|| {
-            for file in ["recovery.txt", "recovery.tmp", "tabnest.lock"] {
+            for file in [
+                "recovery.txt",
+                "recovery.tmp",
+                "tabnest.lock",
+                "new-tab.txt",
+            ] {
                 let _ = std::fs::remove_file(self.0.join(file));
             }
             std::fs::remove_dir(&self.0).ok()

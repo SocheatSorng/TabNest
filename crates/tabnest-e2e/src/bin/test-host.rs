@@ -3,7 +3,8 @@
 //! `test-host <data folder> <active window> <other windows>...` groups those windows, so that only
 //! the active one has a taskbar button, and waits to be ended.
 //!
-//! `test-host --strip <data folder> <windows>...` runs the rough tab strip on those windows.
+//! `test-host --strip <data folder> <windows>...` runs the tab strip on those windows. The **+** opens
+//! the folder named in `new-tab.txt`. At the end it prints the last events.
 #![forbid(unsafe_code)]
 
 use std::io::{self, Read};
@@ -11,6 +12,7 @@ use std::path::Path;
 use tabnest::app;
 use tabnest::session::{self, Session};
 use tabnest_core::explorer::WindowId;
+use tabnest_core::history::History;
 
 fn main() -> io::Result<()> {
     tabnest_win::titlebar::use_real_pixels();
@@ -18,9 +20,15 @@ fn main() -> io::Result<()> {
     match args.as_slice() {
         [first, folder] if first == session::GUARD => session::guard(Path::new(folder)),
         [first, folder, windows @ ..] if first == "--strip" => {
-            let ended = app::run(Path::new(folder), &numbers(windows)?)?;
-            println!("the strip ended: {ended:?}");
-            Ok(())
+            let folder = Path::new(folder);
+            let open_new = || {
+                let name = std::fs::read_to_string(folder.join("new-tab.txt"))?;
+                tabnest_win::launch::open_folder(name.as_ref())
+            };
+            let mut history = History::default();
+            let ended = app::run(folder, &numbers(windows)?, &open_new, &mut history);
+            println!("the strip ended: {ended:?}\n{history}");
+            ended
         }
         [folder, windows @ ..] => run(Path::new(folder), &numbers(windows)?),
         [] => Err(io::ErrorKind::InvalidInput.into()),

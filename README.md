@@ -2,8 +2,9 @@
 
 Windows 11-style tabs for the real Windows 10 File Explorer.
 
-**Status: early development.** The program starts and checks your Windows version. There are no tabs
-yet. The plan is in the [spec](docs/spec.md).
+**Status: early development.** Tabs open, close and switch, and folders you open become tabs. The look is
+still rough, and dragging, settings and an installer are missing. The plan is in the
+[spec](docs/spec.md).
 
 ## What it will do
 
@@ -26,11 +27,23 @@ In your project folder:
 | Task | Command |
 |---|---|
 | Run | `cargo run -p tabnest` |
-| Try the rough tabs on the folder windows open now | `cargo run -p tabnest -- try` |
+| Try the tabs on every folder window | `cargo run -p tabnest -- try` |
 | Test | `cargo test --workspace --locked` |
 | Everything, plus a release exe in `dist\` | `.\build.ps1` |
 
 There is no installer yet. It comes in phase 4.
+
+## Using the tabs
+
+| To | Do this |
+|---|---|
+| Open a tab | **+** or Ctrl+T, or open any folder |
+| Close a tab | **×**, a middle-click or Ctrl+W |
+| Switch tabs | A click, Ctrl+Tab, Ctrl+Shift+Tab, or Ctrl+1 to Ctrl+8. Ctrl+9 is the last tab |
+| Stop TabNest | Right-click the strip, or press Ctrl+C in the terminal |
+
+When TabNest stops, every folder is a normal window again. The shortcuts belong to TabNest only while a
+tab has the focus.
 
 ## Contributing
 

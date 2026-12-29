@@ -4,15 +4,16 @@ use crate::explorer::{handle, is_explorer};
 use tabnest_core::explorer::WindowId;
 use tabnest_core::layout::{Area, Place, Shown};
 use tabnest_core::recovery::Identity;
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, RECT};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, SHOW_WINDOW_CMD, SW_SHOWMAXIMIZED,
-    SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPlacement, SetWindowPos,
-    ShowWindowAsync, WINDOWPLACEMENT, WPF_ASYNCWINDOWPLACEMENT,
+    GW_HWNDPREV, GetWindow, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
+    HWND_BOTTOM, HWND_TOP, PostMessageW, SHOW_WINDOW_CMD, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
+    SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPlacement, SetWindowPos,
+    ShowWindowAsync, WINDOWPLACEMENT, WM_CLOSE, WPF_ASYNCWINDOWPLACEMENT,
 };
 
 /// What tells this Explorer window from any other. `None` if it isn't an Explorer window.
@@ -68,13 +69,47 @@ pub fn place_behind(new: &Identity, old: &Identity) {
 }
 
 /// Puts `back` behind `front` without moving either.
+///
+/// Windows can report success and still leave them as they are, so check the order afterwards.
 pub fn put_behind(back: &Identity, front: &Identity) {
-    if still_exists(back) && still_exists(front) {
-        let flags = SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
-        let front = Some(handle(front.window));
-        // SAFETY: only plain values are passed.
-        let _ = unsafe { SetWindowPos(handle(back.window), front, 0, 0, 0, 0, flags) };
+    if still_exists(front) {
+        reorder(back, handle(front.window));
     }
+}
+
+/// Puts a window in front of the others. Only for one that already has the focus.
+pub fn raise(recorded: &Identity) {
+    reorder(recorded, HWND_TOP);
+}
+
+/// Puts a window behind all others.
+pub fn lower(recorded: &Identity) {
+    reorder(recorded, HWND_BOTTOM);
+}
+
+fn reorder(recorded: &Identity, after: HWND) {
+    if still_exists(recorded) {
+        let flags = SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        // SAFETY: only plain values are passed.
+        let _ = unsafe { SetWindowPos(handle(recorded.window), Some(after), 0, 0, 0, 0, flags) };
+    }
+}
+
+/// Every window that lies in front of this one, the nearest first.
+#[must_use]
+pub fn in_front_of(window: WindowId) -> Vec<WindowId> {
+    let mut found = Vec::new();
+    let mut next = handle(window);
+    // The order can change while we walk it, so stop at some point.
+    while found.len() < 1000 {
+        // SAFETY: takes a plain window number. A stale one, or the front window, returns an error.
+        let Ok(above) = (unsafe { GetWindow(next, GW_HWNDPREV) }) else {
+            break;
+        };
+        found.push(WindowId(above.0 as isize));
+        next = above;
+    }
+    found
 }
 
 /// Puts `new` at the same place and size as `old`, without changing which is in front.
@@ -211,6 +246,20 @@ pub fn restore(recorded: &Identity) {
     show_as(recorded, SW_SHOWNOACTIVATE);
 }
 
+/// Asks a window to close, like clicking its own ×. It may still ask the user something first.
+///
+/// Only for a tab the user asked to close. Returns false if the window is gone, or if its number now
+/// belongs to another window.
+#[must_use]
+pub fn close(recorded: &Identity) -> bool {
+    if !still_exists(recorded) {
+        return false;
+    }
+    let window = Some(handle(recorded.window));
+    // SAFETY: a posted WM_CLOSE carries no pointers.
+    unsafe { PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
+}
+
 /// Gives a window the focus and brings it to the front.
 ///
 /// Returns false if Windows refuses, which it does unless the user's last click or key came to us.
@@ -229,6 +278,16 @@ mod tests {
         let me = std::process::id();
         assert!(process_start(me).unwrap() > 0);
         assert_eq!(process_start(me), process_start(me));
+    }
+
+    #[test]
+    fn a_window_that_is_not_the_recorded_one_is_never_closed() {
+        let gone = Identity {
+            window: WindowId(0),
+            process: 1,
+            started: 1,
+        };
+        assert!(!close(&gone));
     }
 
     #[test]

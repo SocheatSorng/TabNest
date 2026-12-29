@@ -19,7 +19,7 @@ use tabnest_win::com::Com;
 use tabnest_win::tabs;
 use tabnest_win::taskbar::Taskbar;
 use tabnest_win::test_hooks::{
-    Shortcut, announce_taskbar, click_strip, close, explorer_windows_on_taskbar,
+    Button, Shortcut, announce_taskbar, click_strip, close, explorer_windows_on_taskbar,
     files_are_being_moved, shell_process, strip_of,
 };
 use tabnest_win::titlebar::state;
@@ -134,19 +134,15 @@ fn strips_survive_an_explorer_restart() {
         announce_taskbar(survivor.0.id()).unwrap();
     }
 
-    // Its only tab went down with Explorer, so this one must end by itself.
-    let ended = wait_for(|| orphan.0.try_wait().unwrap());
-    assert!(
-        ended.is_some_and(|status| status.success()),
-        "ended: {ended:?}"
-    );
-    assert!(strip_of(orphan.0.id()).is_none(), "a stray strip is left");
+    // Its only tab went down with Explorer, so this one must wait without a strip.
+    soon("no stray strip is left", || !orphan.has_strip());
+    assert!(orphan.0.try_wait().unwrap().is_none(), "TabNest ended");
 
     let alive = apart_ids.map(|i| tabs::still_exists(&i));
     println!("windows in processes of their own survived: {alive:?}");
     if alive == [false, false] {
-        let ended = wait_for(|| survivor.0.try_wait().unwrap());
-        assert!(ended.is_some_and(|s| s.success()), "ended: {ended:?}");
+        soon("no stray strip is left", || !survivor.has_strip());
+        assert!(survivor.0.try_wait().unwrap().is_none(), "TabNest ended");
         return;
     }
     assert_eq!(alive, [true, true]);
@@ -157,7 +153,7 @@ fn strips_survive_an_explorer_restart() {
 
     let shortcut = Shortcut::register().unwrap();
     assert!((0..3).any(|_| shortcut.press()));
-    click_strip(survivor.0.id(), 5, true).unwrap();
+    click_strip(survivor.0.id(), 5, Button::Right).unwrap();
     let ended = wait_for(|| survivor.0.try_wait().unwrap());
     assert!(ended.is_some_and(|s| s.success()), "ended: {ended:?}");
     let normal = settled_taskbar(&com);

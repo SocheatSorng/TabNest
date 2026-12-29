@@ -38,7 +38,7 @@ kept in one crate.
   and delivers them to our process, so no DLL enters Explorer. They arrive slightly late, which is
   where a flicker can come from.
 - **Reading a tab's folder:** the Shell's own list of open windows (`IShellWindows`).
-- **Shortcuts:** `RegisterHotKey`, registered only while a tabbed Explorer window is in front. There is
+- **Shortcuts:** `RegisterHotKey`, registered only while a tab is in front. There is
   no keyboard hook, so TabNest never sees other typing.
 - **Inactive tabs:** stay open, stacked behind the active one at the same place and size. Hiding them
   instead was measured and rejected: Explorer redraws a hidden window from nothing, which took 193 ms

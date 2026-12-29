@@ -12,8 +12,8 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, GetWindowTextW, HTCAPTION, IsIconic, IsZoomed, SMTO_ABORTIFHUNG,
-    SendMessageTimeoutW, WM_NCHITTEST,
+    GetForegroundWindow, GetWindowRect, GetWindowTextW, HTCAPTION, IsIconic, IsWindowVisible,
+    IsZoomed, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NCHITTEST,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,8 +51,21 @@ fn area(rect: RECT) -> Area {
     }
 }
 
-/// The text Windows shows for a window, which for Explorer is the folder's name. Windows keeps a
-/// copy, so this doesn't wait for Explorer.
+/// The window that has the focus, of any program.
+#[must_use]
+pub fn in_front() -> WindowId {
+    // SAFETY: takes nothing. There may be none, which gives 0.
+    WindowId(unsafe { GetForegroundWindow() }.0 as isize)
+}
+
+/// Whether a window is shown at all. A closing window is hidden first, a minimized one is not.
+#[must_use]
+pub fn is_shown(window: WindowId) -> bool {
+    // SAFETY: takes a plain window number. A stale one is not visible.
+    unsafe { IsWindowVisible(handle(window)) }.as_bool()
+}
+
+/// The window's title.
 #[must_use]
 pub fn title(window: WindowId) -> String {
     let mut buffer = [0u16; 260];

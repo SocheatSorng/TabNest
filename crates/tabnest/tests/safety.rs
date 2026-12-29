@@ -87,6 +87,44 @@ fn program_is_built_without_test_hooks() {
     }
 }
 
+/// A window may close only because the user asked for that tab to close.
+#[test]
+fn windows_are_closed_from_one_place_only() {
+    assert_eq!(uses("tabs::close("), ["crates/tabnest/src/app.rs"]);
+    assert_eq!(uses("WM_CLOSE, WPARAM"), ["crates/tabnest-win/src/tabs.rs"]);
+    for word in [
+        "SC_CLOSE",
+        "EndTask",
+        "TerminateProcess",
+        ".Quit()",
+        "taskkill",
+    ] {
+        assert!(uses(word).is_empty(), "{word}");
+    }
+}
+
+/// The program's own source files that use `word`, once for each time.
+fn uses(word: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for file in program_files() {
+        if !file.contains("e2e") && !file.contains("test_hooks") {
+            let times = read(&file).matches(word).count();
+            found.extend(vec![file; times]);
+        }
+    }
+    found
+}
+
+/// The only program started is the guard. An `explorer.exe` started by us could become the desktop.
+#[test]
+fn no_other_program_is_started() {
+    assert_eq!(uses("Command::new("), ["crates/tabnest/src/session.rs"]);
+    assert_eq!(
+        uses("ShellExecuteExW(&"),
+        ["crates/tabnest-win/src/launch.rs"]
+    );
+}
+
 #[test]
 fn unsafe_code_stays_in_the_windows_crate() {
     for file in [

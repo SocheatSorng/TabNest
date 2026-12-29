@@ -3,6 +3,8 @@
 use crate::com::Com;
 use crate::explorer::{browsers, handle, read};
 use crate::titlebar::State;
+use std::sync::mpsc::channel;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::WindowId;
 use tabnest_core::layout::Area;
@@ -15,15 +17,18 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, TreeScope_Children};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_NOREPEAT,
-    RegisterHotKey, SendInput, UnregisterHotKey, VK_F24,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_CONTROL,
+    MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL,
+    VK_F24, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::IWebBrowser2;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowExW, GA_ROOT, GW_HWNDNEXT, GetAncestor,
-    GetForegroundWindow, GetShellWindow, GetTopWindow, GetWindow, GetWindowThreadProcessId,
-    IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_HOTKEY, WM_LBUTTONDOWN, WM_RBUTTONUP,
+    AllowSetForegroundWindow, CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW,
+    GA_ROOT, GW_HWNDNEXT, GetAncestor, GetForegroundWindow, GetMessageW, GetShellWindow,
+    GetTopWindow, GetWindow, GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE,
+    PeekMessageW, PostMessageW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowPos, WM_CLOSE, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT, WM_RBUTTONUP, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
     WindowFromPoint,
 };
 use windows::core::{BSTR, Interface, Result, w};
@@ -61,20 +66,7 @@ impl Shortcut {
     /// Presses the shortcut and waits until it arrives here. False if it never does.
     #[must_use]
     pub fn press(&self) -> bool {
-        let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VK_F24,
-                    dwFlags: flags,
-                    ..Default::default()
-                },
-            },
-        };
-        let keys = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
-        let size = i32::try_from(size_of::<INPUT>()).unwrap_or(0);
-        // SAFETY: `keys` is live, and `size` is the size of one entry.
-        unsafe { SendInput(&keys, size) };
+        send(&[VK_F24]);
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(1) {
             let mut message = MSG::default();
@@ -87,6 +79,109 @@ impl Shortcut {
             std::thread::yield_now();
         }
         false
+    }
+}
+
+/// Presses the keys together, then lets them go in the opposite order.
+fn send(keys: &[VIRTUAL_KEY]) {
+    let input = |key: &VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: *key,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let down = keys.iter().map(|k| input(k, KEYBD_EVENT_FLAGS(0)));
+    let up = keys.iter().rev().map(|k| input(k, KEYEVENTF_KEYUP));
+    let all: Vec<INPUT> = down.chain(up).collect();
+    let size = i32::try_from(size_of::<INPUT>()).unwrap_or(0);
+    // SAFETY: `all` is live, and `size` is the size of one entry.
+    unsafe { SendInput(&all, size) };
+}
+
+/// Whether some program owns Ctrl+key, or Ctrl+Shift+key.
+#[must_use]
+pub fn is_claimed(shift: bool, key: u16) -> bool {
+    let modifiers = if shift {
+        MOD_CONTROL | MOD_SHIFT
+    } else {
+        MOD_CONTROL
+    };
+    // SAFETY: belongs to this thread, and is given back at once.
+    let free = unsafe { RegisterHotKey(None, 2, modifiers, u32::from(key)) }.is_ok();
+    if free {
+        // SAFETY: removes the shortcut registered above.
+        let _ = unsafe { UnregisterHotKey(None, 2) };
+    }
+    !free
+}
+
+/// Presses Ctrl+key, or Ctrl+Shift+key, but only while it is claimed. The owner's own programs can
+/// then never receive it. Returns whether it was pressed.
+#[must_use]
+pub fn press_claimed(shift: bool, key: u16) -> bool {
+    let claimed = is_claimed(shift, key);
+    if claimed && shift {
+        send(&[VK_CONTROL, VK_SHIFT, VIRTUAL_KEY(key)]);
+    } else if claimed {
+        send(&[VK_CONTROL, VIRTUAL_KEY(key)]);
+    }
+    claimed
+}
+
+/// A small window on a thread of its own, standing in for another program.
+pub struct Elsewhere {
+    window: WindowId,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Elsewhere {
+    /// `None` if Windows can't create the window.
+    #[must_use]
+    pub fn open() -> Option<Self> {
+        let (sender, made) = channel();
+        let thread = std::thread::spawn(move || {
+            let (kind, style) = (WS_EX_TOOLWINDOW, WS_POPUP | WS_VISIBLE);
+            let (class, empty) = (w!("STATIC"), w!(""));
+            // SAFETY: a class that is part of Windows, fixed text, and no extra data.
+            let made = unsafe {
+                CreateWindowExW(
+                    kind, class, empty, style, 900, 20, 120, 40, None, None, None, None,
+                )
+            };
+            let Ok(window) = made else { return };
+            let _ = sender.send(WindowId(window.0 as isize));
+            let mut message = MSG::default();
+            // SAFETY: `message` is live and writable. It ends at the WM_QUIT from `Drop`.
+            while unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0 > 0 {
+                // SAFETY: `message` was just filled in by GetMessageW.
+                unsafe { DispatchMessageW(&raw const message) };
+            }
+            // SAFETY: our own window, destroyed once on the thread that made it.
+            let _ = unsafe { DestroyWindow(window) };
+        });
+        Some(Self {
+            window: made.recv().ok()?,
+            thread: Some(thread),
+        })
+    }
+
+    /// Takes the focus. Call right after `Shortcut::press`.
+    #[must_use]
+    pub fn focus(&self) -> bool {
+        // SAFETY: our own live window.
+        unsafe { SetForegroundWindow(handle(self.window)) }.as_bool()
+    }
+}
+
+impl Drop for Elsewhere {
+    fn drop(&mut self) {
+        // SAFETY: a posted WM_QUIT carries no pointers.
+        let _ = unsafe { PostMessageW(Some(handle(self.window)), WM_QUIT, WPARAM(0), LPARAM(0)) };
+        let _ = self.thread.take().map(JoinHandle::join);
     }
 }
 
@@ -200,23 +295,34 @@ pub fn announce_taskbar(process: u32) -> Result<()> {
     unsafe { PostMessageW(Some(handle(strip)), message, WPARAM(0), LPARAM(0)) }
 }
 
+/// A mouse button, pressed and let go in one spot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Middle,
+    Right,
+}
+
 /// Clicks a strip without moving the mouse pointer. Call right after `Shortcut::press`, whose
 /// right to move the focus is passed on, as with a real click.
 ///
 /// # Errors
 /// If the strip is gone.
-pub fn click_strip(process: u32, x: u16, right_button: bool) -> Result<()> {
+pub fn click_strip(process: u32, x: u16, button: Button) -> Result<()> {
     let (strip, _) = strip_of(process).ok_or(E_INVALIDARG)?;
     // SAFETY: takes a plain process number.
     let _ = unsafe { AllowSetForegroundWindow(process) };
-    let message = if right_button {
-        WM_RBUTTONUP
-    } else {
-        WM_LBUTTONDOWN
+    let messages: &[u32] = match button {
+        Button::Left => &[WM_LBUTTONDOWN, WM_LBUTTONUP],
+        Button::Middle => &[WM_MBUTTONDOWN, WM_MBUTTONUP],
+        Button::Right => &[WM_RBUTTONUP],
     };
     let point = LPARAM(isize::try_from((10 << 16) | u32::from(x)).unwrap_or(0));
-    // SAFETY: these messages carry only a point.
-    unsafe { PostMessageW(Some(handle(strip)), message, WPARAM(0), point) }
+    for message in messages {
+        // SAFETY: these messages carry only a point.
+        unsafe { PostMessageW(Some(handle(strip)), *message, WPARAM(0), point) }?;
+    }
+    Ok(())
 }
 
 /// Shows another folder in the same window.

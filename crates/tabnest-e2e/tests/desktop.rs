@@ -7,6 +7,7 @@ use tabnest_e2e::kit::{PATIENCE, TestWindow, wait_for, windows};
 use tabnest_win::com::Com;
 use tabnest_win::events::Watcher;
 use tabnest_win::explorer::is_explorer;
+use tabnest_win::titlebar::{State, state};
 
 /// Listens until `wanted` happens to the window `is_it` accepts.
 fn hear(
@@ -40,7 +41,10 @@ fn a_window_is_noticed_opening_moving_changing_folder_and_closing() {
         "opened"
     );
 
-    window.move_to(60, 60).unwrap();
+    // Explorer opens a window where the last one closed, and only a real move is reported.
+    let there = matches!(state(window.id), Some(State::Normal(at)) if at.left == 60);
+    println!("already at the first place: {there}");
+    window.move_to(if there { 160 } else { 60 }, 60).unwrap();
     assert!(hear(&watcher, &mut tracker, Change::Moved, is_it), "moved");
 
     window.show_inner_folder().unwrap();

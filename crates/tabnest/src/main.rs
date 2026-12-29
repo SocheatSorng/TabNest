@@ -6,7 +6,6 @@ use std::process::ExitCode;
 #[cfg(windows)]
 fn main() -> ExitCode {
     use std::path::Path;
-    use tabnest::app::Ended;
     use tabnest::session;
     use tabnest_core::support::WindowsVersion;
 
@@ -35,14 +34,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         [only] if only == "try" => match try_tabs() {
-            Ok(ended) => {
-                println!(
-                    "{}",
-                    match ended {
-                        Ended::Stopped => "Stopped. Your folders are normal windows again.",
-                        Ended::LastTabClosed => "Stopped, because the last tab was closed.",
-                    }
-                );
+            Ok(()) => {
+                println!("Stopped. Your folders are normal windows again.");
                 ExitCode::SUCCESS
             }
             Err(error) => {
@@ -57,9 +50,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// The rough version: groups the folder windows that are open right now.
+/// The rough version: groups the folder windows that are open now and every one opened later.
 #[cfg(windows)]
-fn try_tabs() -> std::io::Result<tabnest::app::Ended> {
+fn try_tabs() -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
     use tabnest_win::titlebar::{State, state};
 
@@ -68,16 +61,21 @@ fn try_tabs() -> std::io::Result<tabnest::app::Ended> {
     let mut windows: Vec<_> = open.iter().map(|w| w.id).collect();
     // The first one becomes the active tab, so it should be one the user can see.
     windows.sort_by_key(|w| state(*w) == Some(State::Minimized));
-    if windows.is_empty() {
-        return Err(Error::other("open a folder window first"));
-    }
     let data = std::env::var_os("LOCALAPPDATA").ok_or(ErrorKind::NotFound)?;
     println!(
         "Open folder windows grouped: {}. Folders you open now join them.",
         windows.len()
     );
     println!("To stop, right-click the tab strip, or press Ctrl+C here.");
-    tabnest::app::run(&std::path::Path::new(&data).join("TabNest"), &windows)
+    let folder = std::path::Path::new(&data).join("TabNest");
+    let mut history = tabnest_core::history::History::default();
+    let open_new = tabnest_win::launch::open_default_folder;
+    let ended = tabnest::app::run(&folder, &windows, &open_new, &mut history);
+    if ended.is_err() {
+        // Event names and window numbers only.
+        eprintln!("What happened last:\n{history}");
+    }
+    ended
 }
 
 #[cfg(not(windows))]

@@ -3,6 +3,7 @@
 
 pub mod explorer;
 pub mod group;
+pub mod history;
 pub mod layout;
 pub mod recovery;
 pub mod support;

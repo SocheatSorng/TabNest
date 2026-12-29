@@ -2,11 +2,11 @@
 
 use crate::explorer::WindowId;
 
-/// Never empty: a group ends when its last tab closes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Has an active tab whenever it has any tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Group {
     tabs: Vec<WindowId>,
-    active: WindowId,
+    active: Option<WindowId>,
 }
 
 /// What closing a tab leads to.
@@ -20,18 +20,29 @@ pub enum Closed {
     Last,
 }
 
+/// Which tab a shortcut asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// To the right, and from the last tab back to the first.
+    Next,
+    Previous,
+    /// Counted from 0.
+    Nth(usize),
+    Last,
+}
+
 impl Group {
-    /// The first window is active. `None` without any windows.
+    /// The first window is active.
     #[must_use]
-    pub fn new(windows: &[WindowId]) -> Option<Self> {
-        let mut tabs: Vec<WindowId> = Vec::new();
+    pub fn new(windows: &[WindowId]) -> Self {
+        let mut group = Self::default();
         for window in windows {
-            if !tabs.contains(window) {
-                tabs.push(*window);
+            if !group.contains(*window) {
+                group.tabs.push(*window);
             }
         }
-        let active = *tabs.first()?;
-        Some(Self { tabs, active })
+        group.active = group.tabs.first().copied();
+        group
     }
 
     #[must_use]
@@ -40,7 +51,7 @@ impl Group {
     }
 
     #[must_use]
-    pub fn active(&self) -> WindowId {
+    pub fn active(&self) -> Option<WindowId> {
         self.active
     }
 
@@ -51,14 +62,15 @@ impl Group {
 
     /// Every tab but the active one.
     pub fn others(&self) -> impl Iterator<Item = WindowId> + '_ {
-        self.tabs.iter().copied().filter(|w| *w != self.active)
+        let others = self.tabs.iter().copied();
+        others.filter(|w| Some(*w) != self.active)
     }
 
     /// Returns whether the active tab changed.
     pub fn activate(&mut self, window: WindowId) -> bool {
-        let changed = self.contains(window) && window != self.active;
+        let changed = self.contains(window) && Some(window) != self.active;
         if changed {
-            self.active = window;
+            self.active = Some(window);
         }
         changed
     }
@@ -68,7 +80,30 @@ impl Group {
         if !self.contains(window) {
             self.tabs.push(window);
         }
-        self.active = window;
+        self.active = Some(window);
+    }
+
+    /// The tab a shortcut asks for. `None` if there is no such tab.
+    #[must_use]
+    pub fn pick(&self, pick: Pick) -> Option<WindowId> {
+        let count = self.tabs.len();
+        let now = self.tabs.iter().position(|w| Some(*w) == self.active)?;
+        let index = match pick {
+            Pick::Next => (now + 1) % count,
+            Pick::Previous => (now + count - 1) % count,
+            Pick::Nth(index) => index,
+            Pick::Last => count - 1,
+        };
+        self.tabs.get(index).copied()
+    }
+
+    /// The tab that takes over if the active one closes.
+    #[must_use]
+    pub fn successor(&self) -> Option<WindowId> {
+        match self.clone().close(self.active?) {
+            Closed::Next(next) => Some(next),
+            Closed::Quiet | Closed::Last => None,
+        }
     }
 
     /// Removes a tab. If it was active, the one to its right takes over, or else the last one.
@@ -77,14 +112,15 @@ impl Group {
             return Closed::Quiet;
         };
         self.tabs.remove(index);
-        let Some(next) = self.tabs.get(index).or(self.tabs.last()) else {
+        let Some(next) = self.tabs.get(index).or(self.tabs.last()).copied() else {
+            self.active = None;
             return Closed::Last;
         };
-        if window != self.active {
+        if Some(window) != self.active {
             return Closed::Quiet;
         }
-        self.active = *next;
-        Closed::Next(*next)
+        self.active = Some(next);
+        Closed::Next(next)
     }
 }
 
@@ -97,15 +133,16 @@ mod tests {
     const C: WindowId = WindowId(3);
 
     fn group(active: WindowId) -> Group {
-        let mut group = Group::new(&[A, B, C]).unwrap();
+        let mut group = Group::new(&[A, B, C]);
         group.activate(active);
         group
     }
 
     #[test]
-    fn a_group_needs_a_window_and_ignores_repeats() {
-        assert_eq!(Group::new(&[]), None);
-        assert_eq!(Group::new(&[A, A, B]).unwrap().tabs(), [A, B]);
+    fn a_group_ignores_repeats_and_may_be_empty() {
+        assert_eq!(Group::new(&[A, A, B]).tabs(), [A, B]);
+        let empty = Group::new(&[]);
+        assert_eq!((empty.active(), empty.pick(Pick::Next)), (None, None));
     }
 
     #[test]
@@ -114,21 +151,42 @@ mod tests {
         assert!(!group.activate(A));
         assert!(!group.activate(WindowId(9)));
         assert!(group.activate(C));
-        assert_eq!(group.active(), C);
+        assert_eq!(group.active(), Some(C));
         assert_eq!(group.others().collect::<Vec<_>>(), [A, B]);
     }
 
     #[test]
     fn an_opened_folder_becomes_the_last_and_active_tab() {
-        let mut group = Group::new(&[A, B]).unwrap();
+        let mut group = Group::new(&[A, B]);
         group.open(C);
-        assert_eq!((group.tabs(), group.active()), ([A, B, C].as_slice(), C));
+        assert_eq!(
+            (group.tabs(), group.active()),
+            ([A, B, C].as_slice(), Some(C))
+        );
         group.open(A);
-        assert_eq!((group.tabs(), group.active()), ([A, B, C].as_slice(), A));
+        assert_eq!(
+            (group.tabs(), group.active()),
+            ([A, B, C].as_slice(), Some(A))
+        );
+    }
+
+    #[test]
+    fn shortcuts_go_round_and_find_tabs_by_number() {
+        for (from, next, previous) in [(A, B, C), (B, C, A), (C, A, B)] {
+            assert_eq!(group(from).pick(Pick::Next), Some(next));
+            assert_eq!(group(from).pick(Pick::Previous), Some(previous));
+        }
+        assert_eq!(group(A).pick(Pick::Nth(1)), Some(B));
+        assert_eq!(group(A).pick(Pick::Nth(3)), None);
+        assert_eq!(group(A).pick(Pick::Last), Some(C));
     }
 
     #[test]
     fn closing_the_active_tab_shows_its_right_neighbour() {
+        for (active, next) in [(A, B), (B, C), (C, B)] {
+            assert_eq!(group(active).successor(), Some(next));
+        }
+        assert_eq!(Group::new(&[A]).successor(), None);
         assert_eq!(group(A).close(A), Closed::Next(B));
         assert_eq!(group(B).close(B), Closed::Next(C));
         assert_eq!(group(C).close(C), Closed::Next(B));
@@ -139,12 +197,15 @@ mod tests {
         let mut group = group(B);
         assert_eq!(group.close(A), Closed::Quiet);
         assert_eq!(group.close(WindowId(9)), Closed::Quiet);
-        assert_eq!((group.active(), group.tabs()), (B, [B, C].as_slice()));
+        assert_eq!((group.active(), group.tabs()), (Some(B), [B, C].as_slice()));
     }
 
     #[test]
-    fn closing_the_last_tab_ends_the_group() {
-        let mut group = Group::new(&[A]).unwrap();
+    fn a_group_can_start_again_after_its_last_tab() {
+        let mut group = Group::new(&[A]);
         assert_eq!(group.close(A), Closed::Last);
+        assert_eq!(group, Group::default());
+        group.open(B);
+        assert_eq!((group.tabs(), group.active()), ([B].as_slice(), Some(B)));
     }
 }

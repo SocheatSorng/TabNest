@@ -2,24 +2,28 @@
 //! takes the focus, and only ever sees clicks on itself.
 
 use crate::explorer::handle;
+use crate::shortcuts::{Shortcuts, asked};
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::sync::OnceLock;
 use tabnest_core::explorer::WindowId;
-use tabnest_core::layout::{Area, scaled, tab_at, tabs};
+use tabnest_core::group::Pick;
+use tabnest_core::layout::{Area, Spot, cross, plus, scaled, spot_at, tabs};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush,
-    DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject,
-    DrawTextW, EndPaint, FW_NORMAL, FillRect, HDC, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE,
+    DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FillRect, HDC, InvalidateRect,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow,
     GetWindow, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IsWindowVisible,
     LoadCursorW, MA_NOACTIVATE, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WM_LBUTTONDOWN,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
+    WM_CAPTURECHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
     WM_MOUSEACTIVATE, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
@@ -32,9 +36,16 @@ const BACK: COLORREF = COLORREF(0x00D8_D8D8);
 const ACTIVE: COLORREF = COLORREF(0x00FF_FFFF);
 const TEXT: COLORREF = COLORREF(0x0020_2020);
 
+/// What the user asked for. It names the window that was drawn there, never a position, so a tab that
+/// closes meanwhile can't shift a click onto its neighbour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Click {
-    Tab(usize),
+pub enum Ask {
+    Show(WindowId),
+    Close(WindowId),
+    /// The **+** or Ctrl+T.
+    New,
+    /// A shortcut for another tab.
+    Pick(Pick),
     /// A right-click, which stops the rough version.
     Stop,
 }
@@ -42,7 +53,8 @@ pub enum Click {
 /// What the strip shows.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct View {
-    pub names: Vec<String>,
+    /// Each tab's window and name.
+    pub tabs: Vec<(WindowId, String)>,
     pub active: usize,
     pub dpi: i32,
 }
@@ -51,8 +63,59 @@ pub struct View {
 struct Shared {
     view: View,
     width: i32,
-    clicks: Vec<Click>,
+    height: i32,
+    asks: Vec<Ask>,
+    /// What happens if the button is let go in the same spot.
+    pressed: Option<Ask>,
     new_taskbar: bool,
+}
+
+impl Shared {
+    fn spot(&self, point: LPARAM) -> Option<Spot> {
+        let (x, y) = position(point);
+        let inside = (0..self.height).contains(&y);
+        let count = self.view.tabs.len();
+        inside
+            .then(|| spot_at(x, self.width, count, self.view.dpi))
+            .flatten()
+    }
+
+    fn window(&self, index: usize) -> Option<WindowId> {
+        self.view.tabs.get(index).map(|(window, _)| *window)
+    }
+
+    /// Another program may have got the focus just before the key was pressed. Then it's ignored.
+    fn shortcut(&mut self, number: usize, front: WindowId) {
+        if self.view.tabs.iter().any(|(window, _)| *window == front) {
+            self.asks.extend(asked(number, front));
+        }
+    }
+
+    /// What the left button does at a point.
+    fn left(&self, point: LPARAM) -> Option<Ask> {
+        match self.spot(point)? {
+            Spot::Tab(index) => self.window(index).map(Ask::Show),
+            Spot::Cross(index) => self.window(index).map(Ask::Close),
+            Spot::Plus => Some(Ask::New),
+        }
+    }
+
+    /// What the middle button does at a point.
+    fn middle(&self, point: LPARAM) -> Option<Ask> {
+        match self.spot(point)? {
+            Spot::Tab(index) | Spot::Cross(index) => self.window(index).map(Ask::Close),
+            Spot::Plus => None,
+        }
+    }
+}
+
+/// A mouse message's position. It can be negative while the button is held outside the strip.
+fn position(point: LPARAM) -> (i32, i32) {
+    let half = |bits: isize| {
+        let low = u16::try_from(bits & 0xFFFF).unwrap_or_default();
+        i32::from(low.cast_signed())
+    };
+    (half(point.0), half(point.0 >> 16))
 }
 
 thread_local! {
@@ -62,6 +125,7 @@ thread_local! {
 /// Belongs to the thread that made it.
 pub struct Strip {
     window: HWND,
+    shortcuts: Shortcuts,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -102,16 +166,19 @@ impl Strip {
         }?;
         Ok(Self {
             window,
+            shortcuts: Shortcuts::new(window),
             thread_bound: PhantomData,
         })
     }
 
-    /// Shows the strip at `area`, just in front of `explorer`.
-    pub fn show(&self, area: Area, view: &View, explorer: WindowId) {
+    /// Shows the strip at `area`, just in front of `explorer`. Returns whether something had come
+    /// between the two.
+    #[must_use]
+    pub fn show(&self, area: Area, view: &View, explorer: WindowId) -> bool {
         let changed = SHARED.with_borrow_mut(|shared| {
             let changed = shared.view != *view || shared.width != area.width;
             shared.view.clone_from(view);
-            shared.width = area.width;
+            (shared.width, shared.height) = (area.width, area.height);
             changed
         });
         let after = self.lift_over(handle(explorer));
@@ -135,6 +202,7 @@ impl Strip {
             // SAFETY: our own live window.
             let _ = unsafe { InvalidateRect(Some(self.window), None, false) };
         }
+        after.is_some_and(|after| after != HWND_TOPMOST)
     }
 
     /// What to put the strip behind, so that it lies in front of Explorer. `None` if it already does.
@@ -169,10 +237,19 @@ impl Strip {
         SHARED.with_borrow_mut(|shared| std::mem::take(&mut shared.new_taskbar))
     }
 
-    /// The clicks since the last call.
+    /// What the user asked for since the last call.
     #[must_use]
-    pub fn clicks(&self) -> Vec<Click> {
-        SHARED.with_borrow_mut(|shared| std::mem::take(&mut shared.clicks))
+    pub fn asks(&self) -> Vec<Ask> {
+        SHARED.with_borrow_mut(|shared| std::mem::take(&mut shared.asks))
+    }
+
+    /// Claims the tab shortcuts, or gives them back to other programs.
+    pub fn claim_shortcuts(&mut self, wanted: bool) {
+        if wanted {
+            self.shortcuts.claim();
+        } else {
+            self.shortcuts.release();
+        }
     }
 }
 
@@ -205,6 +282,7 @@ pub(crate) fn taskbar_message() -> u32 {
 
 impl Drop for Strip {
     fn drop(&mut self) {
+        self.shortcuts.release();
         // SAFETY: our own window, destroyed once on the thread that made it.
         let _ = unsafe { DestroyWindow(self.window) };
     }
@@ -214,16 +292,16 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
     match message {
         WM_PAINT => paint(window),
         WM_MOUSEACTIVATE => return LRESULT(isize::try_from(MA_NOACTIVATE).unwrap_or_default()),
-        WM_LBUTTONDOWN => {
-            // The low 16 bits hold the horizontal position, which is never negative inside us.
-            let x = i32::try_from(l.0 & 0xFFFF).unwrap_or(-1);
-            SHARED.with_borrow_mut(|shared| {
-                if let Some(tab) = tab_at(x, shared.width, shared.view.names.len()) {
-                    shared.clicks.push(Click::Tab(tab));
-                }
-            });
+        WM_LBUTTONDOWN => press(window, |shared| shared.left(l)),
+        WM_MBUTTONDOWN => press(window, |shared| shared.middle(l)),
+        WM_LBUTTONUP => let_go(|shared| shared.left(l)),
+        WM_MBUTTONUP => let_go(|shared| shared.middle(l)),
+        WM_CAPTURECHANGED => SHARED.with_borrow_mut(|shared| shared.pressed = None),
+        WM_HOTKEY => {
+            let front = crate::titlebar::in_front();
+            SHARED.with_borrow_mut(|shared| shared.shortcut(w.0, front));
         }
-        WM_RBUTTONUP => SHARED.with_borrow_mut(|shared| shared.clicks.push(Click::Stop)),
+        WM_RBUTTONUP => SHARED.with_borrow_mut(|shared| shared.asks.push(Ask::Stop)),
         other if other != 0 && other == taskbar_message() => {
             SHARED.with_borrow_mut(|shared| shared.new_taskbar = true);
         }
@@ -231,6 +309,28 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
         _ => return unsafe { DefWindowProcW(window, message, w, l) },
     }
     LRESULT(0)
+}
+
+/// A tab is shown at once. Closing and opening wait until the button is let go in the same spot.
+fn press(window: HWND, find: impl Fn(&Shared) -> Option<Ask>) {
+    // SAFETY: our own live window. It then also hears when the button is let go outside it. This and
+    // ReleaseCapture call `on_message` again, so nothing may be borrowed here.
+    unsafe { SetCapture(window) };
+    SHARED.with_borrow_mut(|shared| match find(shared) {
+        Some(show @ Ask::Show(_)) => shared.asks.push(show),
+        other => shared.pressed = other,
+    });
+}
+
+fn let_go(find: impl Fn(&Shared) -> Option<Ask>) {
+    SHARED.with_borrow_mut(|shared| {
+        let pressed = shared.pressed.take();
+        if pressed.is_some() && find(shared) == pressed {
+            shared.asks.extend(pressed);
+        }
+    });
+    // SAFETY: takes nothing. It fails harmlessly if nothing was captured.
+    let _ = unsafe { ReleaseCapture() };
 }
 
 fn paint(window: HWND) {
@@ -273,8 +373,16 @@ fn draw(canvas: HDC, shared: &Shared, height: i32) {
         let old_font = SelectObject(canvas, font.into());
         SetBkMode(canvas, TRANSPARENT);
         SetTextColor(canvas, TEXT);
-        let places = tabs(shared.width, view.names.len());
-        for (index, (name, (left, width))) in view.names.iter().zip(places).enumerate() {
+        let write = |text: &str, mut area: RECT, place: DRAW_TEXT_FORMAT| {
+            let mut text: Vec<u16> = text.encode_utf16().collect();
+            // An empty list points nowhere, and Windows reads it all the same, which is a crash.
+            if !text.is_empty() {
+                let style = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | place;
+                DrawTextW(canvas, &mut text, &raw mut area, style);
+            }
+        };
+        let places = tabs(shared.width, view.tabs.len(), view.dpi);
+        for (index, ((_, name), (left, width))) in view.tabs.iter().zip(places).enumerate() {
             let mut box_ = RECT {
                 left,
                 top: 0,
@@ -283,15 +391,125 @@ fn draw(canvas: HDC, shared: &Shared, height: i32) {
             };
             let brush = if index == view.active { active } else { back };
             FillRect(canvas, &raw const box_, brush);
+            if let Some((cross, size)) = cross(width, view.dpi) {
+                let area = RECT {
+                    left: left + cross,
+                    right: left + cross + size - gap,
+                    ..box_
+                };
+                write("×", area, DT_CENTER);
+                box_.right = left + cross;
+            } else {
+                box_.right -= margin;
+            }
             box_.left += margin;
-            box_.right -= margin;
-            let mut text: Vec<u16> = name.encode_utf16().collect();
-            let style = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
-            DrawTextW(canvas, &mut text, &raw mut box_, style);
+            write(name, box_, DT_END_ELLIPSIS);
         }
+        let (left, width) = plus(shared.width, view.dpi);
+        let area = RECT {
+            left,
+            top: 0,
+            right: left + width,
+            bottom: height,
+        };
+        FillRect(canvas, &raw const area, back);
+        write("+", area, DT_CENTER);
         SelectObject(canvas, old_font);
         let _ = DeleteObject(font.into());
         let _ = DeleteObject(back.into());
         let _ = DeleteObject(active.into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC};
+
+    const A: WindowId = WindowId(11);
+    const B: WindowId = WindowId(22);
+
+    /// Two tabs of 200 with their × in the last 24, and the **+** from 400 to 430.
+    fn strip() -> Shared {
+        Shared {
+            view: View {
+                tabs: vec![(A, "a".into()), (B, "b".into())],
+                active: 0,
+                dpi: 96,
+            },
+            width: 430,
+            height: 30,
+            ..Shared::default()
+        }
+    }
+
+    fn at(x: i16, y: i16) -> LPARAM {
+        let (x, y) = (x.cast_unsigned(), y.cast_unsigned());
+        LPARAM(isize::try_from(u32::from(y) << 16 | u32::from(x)).unwrap())
+    }
+
+    #[test]
+    fn each_spot_does_one_thing_to_one_window() {
+        let strip = strip();
+        assert_eq!(strip.left(at(10, 5)), Some(Ask::Show(A)));
+        assert_eq!(strip.left(at(190, 5)), Some(Ask::Close(A)));
+        assert_eq!(strip.left(at(210, 5)), Some(Ask::Show(B)));
+        assert_eq!(strip.left(at(410, 5)), Some(Ask::New));
+        assert_eq!(strip.middle(at(10, 5)), Some(Ask::Close(A)));
+        assert_eq!(strip.middle(at(390, 5)), Some(Ask::Close(B)));
+        assert_eq!(strip.middle(at(410, 5)), None);
+    }
+
+    #[test]
+    fn a_shortcut_counts_only_while_a_tab_has_the_focus() {
+        let mut strip = strip();
+        strip.shortcut(0, WindowId(33));
+        assert_eq!(strip.asks, []);
+        strip.shortcut(0, B);
+        strip.shortcut(1, B);
+        assert_eq!(strip.asks, [Ask::New, Ask::Close(B)]);
+    }
+
+    /// A closing window, or one that has just opened, has no title. Drawing one used to crash.
+    #[test]
+    fn a_tab_without_a_name_can_be_drawn() {
+        let mut strip = strip();
+        for (_, name) in &mut strip.view.tabs {
+            name.clear();
+        }
+        // SAFETY: makes a canvas in memory, which is deleted once below.
+        let canvas = unsafe { CreateCompatibleDC(None) };
+        for _ in 0..50 {
+            draw(canvas, &strip, 30);
+        }
+        // SAFETY: made above, and not used again.
+        assert!(unsafe { DeleteDC(canvas) }.as_bool());
+    }
+
+    #[test]
+    fn nothing_happens_outside_the_strip() {
+        for point in [at(-1, 5), at(190, -1), at(190, 30), at(430, 5)] {
+            assert_eq!(strip().left(point), None);
+            assert_eq!(strip().middle(point), None);
+        }
+    }
+
+    #[test]
+    fn a_tab_closes_only_if_the_button_is_let_go_on_the_same_window() {
+        let try_it = |change: fn(&mut Shared), up: LPARAM| {
+            SHARED.set(strip());
+            SHARED.with_borrow_mut(|s| {
+                s.pressed = s.left(at(190, 5));
+                change(s);
+            });
+            let_go(|s| s.left(up));
+            SHARED.take().asks
+        };
+        assert_eq!(try_it(|_| {}, at(191, 6)), [Ask::Close(A)]);
+        assert_eq!(try_it(|_| {}, at(100, 5)), []);
+        assert_eq!(try_it(|_| {}, at(390, 5)), []);
+        // The first tab closed by itself meanwhile, so another window is under the pointer.
+        let closed = |s: &mut Shared| drop(s.view.tabs.remove(0));
+        assert_eq!(try_it(closed, at(190, 5)), []);
     }
 }

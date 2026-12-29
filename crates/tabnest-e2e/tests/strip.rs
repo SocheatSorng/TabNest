@@ -11,22 +11,35 @@
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::{Signal, WindowId};
-use tabnest_core::layout::{Area, Place};
+use tabnest_core::layout::{self, Area, Place};
 use tabnest_e2e::kit::{DataFolder, TestWindow, repeats, wait_for};
 use tabnest_win::com::Com;
 use tabnest_win::events::Watcher;
 use tabnest_win::explorer::{ask_if_folder, is_explorer};
+use tabnest_win::launch;
 use tabnest_win::tabs;
 use tabnest_win::test_hooks::{
-    Shortcut, click_strip, explorer_windows_on_taskbar, order, screen_colours, strip_of, window_at,
+    Button, Elsewhere, Shortcut, click_strip, explorer_windows_on_taskbar, is_claimed, order,
+    press_claimed, screen_colours, strip_of, window_at,
 };
-use tabnest_win::titlebar::{State, state};
+use tabnest_win::titlebar::{State, dpi, in_front as focused, state};
+
+const T: u16 = 0x54;
+const TAB: u16 = 0x09;
+const W: u16 = 0x57;
 
 /// Ended with the test, whatever happens. Its guard then puts the windows back.
 struct Host(Child);
 
 impl Drop for Host {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            println!("TabNest ended before this: {:?}", self.0.try_wait());
+        }
+        // Ended normally after a failure, it still prints what happened last.
+        if std::thread::panicking() && click_strip(self.0.id(), 5, Button::Right).is_ok() {
+            wait_for(|| self.0.try_wait().ok()?);
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -62,19 +75,81 @@ impl Host {
             && strip.top + strip.height < on.top + 50
     }
 
-    /// Clicks the middle of a tab, wherever it is at the strip's width right now.
-    fn click_tab(&self, shortcut: &Shortcut, index: i32, count: i32) {
-        let tab = self.strip().unwrap().width / count;
-        let x = u16::try_from(index * tab + tab / 2).unwrap();
-        self.click(shortcut, x, false);
+    /// Clicks a tab clear of its ×, wherever it is at the strip's width right now.
+    fn click_tab(&self, shortcut: &Shortcut, index: usize, count: usize) {
+        self.click(shortcut, self.tab(index, count).0 + 15, Button::Left);
     }
 
-    fn click(&self, shortcut: &Shortcut, x: u16, right_button: bool) {
+    /// The left and right edge of a tab.
+    fn tab(&self, index: usize, count: usize) -> (u16, u16) {
+        let (left, width) = layout::tabs(self.strip().unwrap().width, count, self.dpi())[index];
+        let edge = |x: i32| u16::try_from(x).unwrap();
+        (edge(left), edge(left + width))
+    }
+
+    fn click_cross(&self, shortcut: &Shortcut, index: usize, count: usize) {
+        self.click(shortcut, self.tab(index, count).1 - 10, Button::Left);
+    }
+
+    fn click_plus(&self, shortcut: &Shortcut) {
+        let (left, width) = layout::plus(self.strip().unwrap().width, self.dpi());
+        self.click(
+            shortcut,
+            u16::try_from(left + width / 2).unwrap(),
+            Button::Left,
+        );
+    }
+
+    /// Waits until `tab` is active and `other` is lined up behind it, or says what is wrong.
+    fn soon_active(&self, what: &str, tab: WindowId, other: WindowId) {
+        let checks = || {
+            let lined_up = state(tab) == state(other);
+            [
+                focused() == tab,
+                in_front(tab),
+                self.strip_is_on(tab),
+                lined_up,
+            ]
+        };
+        let done = wait_for(|| (checks() == [true; 4]).then_some(()));
+        if done.is_none() {
+            let strip = strip_of(self.0.id()).unwrap().0;
+            println!(
+                "0 is the new tab: {:#?}",
+                order(strip, &[tab, other], other)
+            );
+        }
+        assert!(
+            done.is_some(),
+            "{what}: focus, front, strip, lined up: {:?}; {:?} and {:?}; strip {:?}",
+            checks(),
+            state(tab),
+            state(other),
+            self.strip()
+        );
+    }
+
+    /// Whether the strip has redrawn itself for this many tabs.
+    fn has_tabs(&self, count: usize) -> bool {
+        let wide = Area {
+            left: 0,
+            top: 0,
+            width: 5000,
+            height: 30,
+        };
+        self.strip().map(|s| s.width) == layout::strip(wide, count, self.dpi()).map(|s| s.width)
+    }
+
+    fn dpi(&self) -> i32 {
+        dpi(strip_of(self.0.id()).unwrap().0)
+    }
+
+    fn click(&self, shortcut: &Shortcut, x: u16, button: Button) {
         assert!(
             (0..3).any(|_| shortcut.press()),
             "the shortcut never arrived"
         );
-        click_strip(self.0.id(), x, right_button).unwrap();
+        click_strip(self.0.id(), x, button).unwrap();
     }
 }
 
@@ -207,7 +282,7 @@ fn everything_stays_lined_up() {
     soon("grouped again", || host.strip_is_on(a.id) && together());
     a.close().unwrap();
     soon("the next tab takes over", || host.strip_is_on(b.id));
-    host.click(&shortcut, 5, true);
+    host.click(&shortcut, 5, Button::Right);
     assert!(host.0.wait().unwrap().success());
     soon("the rest in their old places", || {
         [b, c].map(|w| tabs::place(w.id).unwrap()) == [old[1], old[2]]
@@ -404,4 +479,241 @@ fn every_crash_gives_the_windows_back() {
         times[crashes / 2],
         times[crashes - 1]
     );
+}
+
+/// When a window that isn't one of `known` has become the active tab, with the strip in front of it.
+fn when_a_tab(host: u32, known: Vec<WindowId>) -> std::thread::JoinHandle<Option<Instant>> {
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            let window = focused();
+            if !known.contains(&window)
+                && is_explorer(window)
+                && let Some((strip, Some(at))) = strip_of(host)
+                && window_at(at.left + at.width / 2, at.top + at.height / 2) == strip
+                && in_front(window)
+            {
+                return Some(Instant::now());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        None
+    })
+}
+
+/// Opens a folder of this test the way `launch` asks `TabNest` to.
+fn new_tab<'a>(com: &'a Com, data: &DataFolder, launch: impl FnOnce()) -> TestWindow<'a> {
+    TestWindow::open_with(com, |folder| {
+        std::fs::write(
+            data.path().join("new-tab.txt"),
+            folder.to_string_lossy().as_ref(),
+        )?;
+        launch();
+        // Looking for the window keeps Explorer busy, which would slow down what is being timed.
+        std::thread::sleep(Duration::from_millis(1500));
+        Ok(())
+    })
+    .unwrap()
+}
+
+#[test]
+fn tabs_open_and_close_until_none_is_left() {
+    let com = Com::start().unwrap();
+    let before = settled_taskbar(&com);
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("open-close").unwrap();
+    // Nothing is open yet, so there is nothing to show.
+    let mut host = Host::start(&data, &[]);
+    soon("started", || strip_of(host.0.id()).is_some());
+    assert!(host.strip().is_none(), "a strip without tabs");
+
+    let first = TestWindow::open(&com).unwrap();
+    first.move_to(60, 60).unwrap();
+    soon("the first folder gets a strip", || {
+        host.strip_is_on(first.id)
+    });
+
+    let process = host.0.id();
+    let (mut opened, mut timer) = (Instant::now(), None);
+    let second = new_tab(&com, &data, || {
+        timer = Some(when_a_tab(process, vec![first.id]));
+        opened = Instant::now();
+        host.click_plus(&shortcut);
+    });
+    host.soon_active("+", second.id, first.id);
+    println!(
+        "+ gave a tab in {:?}",
+        timer.take().unwrap().join().unwrap().unwrap() - opened
+    );
+    let third = new_tab(&com, &data, || {
+        timer = Some(when_a_tab(process, vec![first.id, second.id]));
+        opened = Instant::now();
+        assert!(press_claimed(false, T), "Ctrl+T is not claimed");
+    });
+    host.soon_active("Ctrl+T", third.id, first.id);
+    println!(
+        "Ctrl+T gave a tab in {:?}",
+        timer.take().unwrap().join().unwrap().unwrap() - opened
+    );
+    soon("one taskbar button", || {
+        explorer_windows_on_taskbar(&com) == Ok(before + 1)
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    picture("three-tabs", third.id);
+
+    // The × of a tab at the back closes that one only.
+    host.click_cross(&shortcut, 1, 3);
+    soon("the second tab closed", || !is_explorer(second.id));
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(
+        is_explorer(first.id) && is_explorer(third.id),
+        "another tab closed"
+    );
+    assert!(
+        in_front(third.id) && host.strip_is_on(third.id),
+        "the active tab changed"
+    );
+
+    // A middle-click on the active one hands over to the other.
+    let x = host.tab(1, 2).0 + 15;
+    host.click(&shortcut, x, Button::Middle);
+    soon("the third tab closed", || !is_explorer(third.id));
+    soon("the first tab took over", || {
+        focused() == first.id && host.strip_is_on(first.id) && host.has_tabs(1)
+    });
+
+    host.click_cross(&shortcut, 0, 1);
+    soon("the last tab closed", || !is_explorer(first.id));
+    soon("no strip is left", || host.strip().is_none());
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(host.0.try_wait().unwrap().is_none(), "TabNest ended");
+    assert!(!is_claimed(false, T), "Ctrl+T is still claimed");
+
+    let next = TestWindow::open(&com).unwrap();
+    soon("the next folder starts a new strip", || {
+        host.strip_is_on(next.id)
+    });
+}
+
+#[test]
+fn shortcuts_switch_tabs_and_belong_to_them_only() {
+    let com = Com::start().unwrap();
+    let windows = [(); 3].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for window in &windows {
+        window.move_to(60, 60).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let shortcut = Shortcut::register().unwrap();
+    let elsewhere = Elsewhere::open().unwrap();
+    let go_elsewhere = || {
+        assert!((0..3).any(|_| shortcut.press()));
+        assert!(elsewhere.focus(), "the focus did not move");
+    };
+    go_elsewhere();
+    let data = DataFolder::new("shortcuts").unwrap();
+    let host = Host::start(&data, &ids);
+    soon("grouped", || host.strip_is_on(ids[0]));
+    go_elsewhere();
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(
+        !is_claimed(false, T),
+        "claimed while another program has the focus"
+    );
+
+    host.click_tab(&shortcut, 0, 3);
+    let press = |what: &str, shift: bool, key: u16, wanted: usize| {
+        soon("claimed", || is_claimed(shift, key));
+        let start = Instant::now();
+        assert!(press_claimed(shift, key), "{what} is not claimed");
+        soon(what, || focused() == ids[wanted] && in_front(ids[wanted]));
+        println!("{what}: {:?}", start.elapsed());
+        soon("the strip follows", || host.strip_is_on(ids[wanted]));
+    };
+    press("Ctrl+Tab", false, TAB, 1);
+    press("Ctrl+Tab again", false, TAB, 2);
+    press("Ctrl+Tab round to the first", false, TAB, 0);
+    press("Ctrl+Shift+Tab round to the last", true, TAB, 2);
+    press("Ctrl+2", false, 0x32, 1);
+    press("Ctrl+9 for the last", false, 0x39, 2);
+    press("Ctrl+1", false, 0x31, 0);
+    press("Ctrl+7, which has no tab", false, 0x37, 0);
+
+    let mut times: Vec<_> = (0..20)
+        .map(|_| {
+            host.click_tab(&shortcut, 0, 3);
+            soon("claimed again", || is_claimed(false, T));
+            go_elsewhere();
+            let start = Instant::now();
+            while is_claimed(false, T) {
+                assert!(start.elapsed() < Duration::from_secs(2), "never given back");
+            }
+            start.elapsed()
+        })
+        .collect();
+    times.sort_unstable();
+    println!(
+        "given back after: middle {:?}, longest {:?}",
+        times[10], times[19]
+    );
+    assert!(times[19] < Duration::from_millis(50), "given back too late");
+
+    // Closing hands over to the right neighbour, although the first tab was used last.
+    host.click_tab(&shortcut, 0, 3);
+    press("Ctrl+2 again", false, 0x32, 1);
+    let second = windows[1].identity().unwrap();
+    tabs::maximize(&second);
+    soon("maximized", || {
+        matches!(state(ids[1]), Some(State::Maximized(_))) && host.strip_is_on(ids[1])
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(press_claimed(false, W), "Ctrl+W is not claimed");
+    let done = wait_for(|| {
+        let maximized = matches!(state(ids[2]), Some(State::Maximized(_)));
+        (focused() == ids[2] && maximized && host.strip_is_on(ids[2])).then_some(())
+    });
+    assert!(
+        done.is_some(),
+        "the right neighbour: focus {}, {:?}; the first tab: focus {}, {:?}; strip {:?}",
+        focused() == ids[2],
+        state(ids[2]),
+        focused() == ids[0],
+        state(ids[0]),
+        host.strip()
+    );
+    soon("the second tab closed", || !is_explorer(ids[1]));
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(is_explorer(ids[0]) && focused() == ids[2], "after closing");
+
+    // Closed by something else, as with Alt+F4: the last tab takes over.
+    windows[2].close().unwrap();
+    soon("the last tab takes over", || {
+        let maximized = matches!(state(ids[0]), Some(State::Maximized(_)));
+        focused() == ids[0] && maximized && host.strip_is_on(ids[0])
+    });
+}
+
+/// Only opens Explorer's default folder and looks at it. No strip is running.
+#[test]
+fn the_default_folder_opens() {
+    let com = Com::start().unwrap();
+    let watcher = Watcher::start().unwrap();
+    launch::open_default_folder().unwrap();
+    let new = wait_for(|| {
+        let heard = watcher.wait(Duration::from_millis(5));
+        let mut new = heard.into_iter().filter(|(_, s)| *s == Signal::Shown);
+        new.find(|(w, _)| is_explorer(*w)).map(|(w, _)| w)
+    })
+    .unwrap();
+    let shown = wait_for(|| {
+        let open = tabnest_win::explorer::open_windows(&com).ok()?;
+        open.into_iter().find(|w| w.id == new)
+    })
+    .unwrap();
+    // Quick access or This PC, and not a folder the owner happened to open just now.
+    let name = shown.location.parsing_name.to_uppercase();
+    let is_default = ["679F85CB", "20D04FE0"].iter().any(|id| name.contains(id));
+    assert!(is_default, "another folder opened, so it is left open");
+    tabnest_win::test_hooks::close(new).unwrap();
+    soon("closed", || !is_explorer(new));
 }
