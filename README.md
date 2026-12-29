@@ -43,6 +43,9 @@ There is no installer yet. It comes in phase 4.
 | See two folders side by side | Right-click a tab, then **Move to its own window** |
 | Stop TabNest | Right-click a tab, then **Quit TabNest**, or press Ctrl+C in the terminal |
 
+With many tabs, only the active one shows its whole name, and the **×** disappears. Use a middle-click,
+Ctrl+W or the right-click menu to close one then.
+
 When TabNest stops, every folder is a normal window again. The shortcuts belong to TabNest only while a
 tab has the focus.
 

@@ -82,9 +82,15 @@ impl Host {
 
     /// The left and right edge of a tab.
     fn tab(&self, index: usize, count: usize) -> (u16, u16) {
-        let (left, width) = layout::tabs(self.strip().unwrap().width, count, self.dpi())[index];
+        // Which tab is active only matters among many.
+        self.tab_among(index, count, 0)
+    }
+
+    fn tab_among(&self, index: usize, count: usize, active: usize) -> (u16, u16) {
+        let width = self.strip().unwrap().width;
+        let tab = layout::tabs(width, count, active, self.dpi())[index];
         let edge = |x: i32| u16::try_from(x).unwrap();
-        (edge(left), edge(left + width))
+        (edge(tab.left), edge(tab.left + tab.width))
     }
 
     fn click_cross(&self, shortcut: &Shortcut, index: usize, count: usize) {
@@ -801,6 +807,132 @@ fn the_menu_moves_a_tab_out_closes_one_and_quits() {
     host.choose(&shortcut, 15, 'q');
     assert!(host.0.wait().unwrap().success());
     assert!(is_explorer(next.id), "quitting closed a folder");
+}
+
+/// Average use of one processor core in percent, and memory in MB, of `TabNest` and its guard while
+/// nothing happens.
+fn idle_use(process: u32) -> (f64, f64) {
+    const ASK: &str = "$ids = @([int]$env:TABNEST_ID) + @(Get-CimInstance Win32_Process -Filter \
+        \"ParentProcessId=$env:TABNEST_ID AND Name='test-host.exe'\" | ForEach-Object ProcessId); \
+        function Get-Use { (Get-Process -Id $ids | ForEach-Object { \
+        $_.TotalProcessorTime.TotalMilliseconds } | Measure-Object -Sum).Sum }; \
+        $w = [Diagnostics.Stopwatch]::StartNew(); $a = Get-Use; Start-Sleep 15; $b = Get-Use; \
+        $m = (Get-Process -Id $ids | Measure-Object WorkingSet64 -Sum).Sum; \
+        [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0} {1} {2}', \
+        $ids.Count, (($b - $a) * 100 / $w.ElapsedMilliseconds), ($m / 1MB))";
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", ASK])
+        .env("TABNEST_ID", process.to_string())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let numbers: Vec<f64> = text
+        .split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect();
+    assert!(
+        (numbers[0] - 2.0).abs() < 0.1,
+        "TabNest and its guard: {text}"
+    );
+    (numbers[1], numbers[2])
+}
+
+/// Opens many windows, so only with the owner's yes each time.
+#[test]
+#[ignore = "opens 20 windows; ask the owner first"]
+fn twenty_tabs_stay_usable() {
+    const MANY: usize = 20;
+    let com = Com::start().unwrap();
+    let before = settled_taskbar(&com);
+    let first = TestWindow::open(&com).unwrap();
+    first.move_to(60, 60).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("many").unwrap();
+    let mut host = Host::start(&data, &[first.id]);
+    soon("the first is a tab", || host.strip_is_on(first.id));
+
+    let mut windows = vec![first];
+    while windows.len() < MANY {
+        let next = TestWindow::open(&com).unwrap();
+        soon("it became a tab", || host.strip_is_on(next.id));
+        windows.push(next);
+    }
+    let ids: Vec<_> = windows.iter().map(|w| w.id).collect();
+    soon("all in one place", || {
+        ids.iter().all(|w| state(*w) == state(ids[0]))
+    });
+    soon("one button", || {
+        explorer_windows_on_taskbar(&com) == Ok(before + 1)
+    });
+
+    // Every tab can be hit, also the narrow ones, wherever the active one is.
+    let mut active = MANY - 1;
+    let mut clicks = Vec::new();
+    for wanted in [0, 1, 10, 19, 18, 9, 5] {
+        let (left, right) = host.tab_among(wanted, MANY, active);
+        let start = Instant::now();
+        host.click(&shortcut, u16::midpoint(left, right), Button::Left);
+        soon("the clicked tab is active", || {
+            focused() == ids[wanted] && in_front(ids[wanted])
+        });
+        clicks.push(start.elapsed().as_millis());
+        soon("the strip follows", || host.strip_is_on(ids[wanted]));
+        std::thread::sleep(Duration::from_millis(150));
+        active = wanted;
+    }
+    println!("ms to switch with a click: {clicks:?}");
+    picture("many", ids[active]);
+
+    let mut turns = Vec::new();
+    for _ in 0..MANY {
+        active = (active + 1) % MANY;
+        soon("claimed", || is_claimed(false, TAB));
+        let start = Instant::now();
+        assert!(press_claimed(false, TAB));
+        soon("Ctrl+Tab", || {
+            focused() == ids[active] && in_front(ids[active])
+        });
+        turns.push(start.elapsed().as_millis());
+        soon("the strip follows", || host.strip_is_on(ids[active]));
+    }
+    turns.sort_unstable();
+    println!(
+        "ms to switch with Ctrl+Tab: middle {}, longest {}",
+        turns[MANY / 2],
+        turns[MANY - 1]
+    );
+
+    tabs::maximize(&windows[active].identity().unwrap());
+    soon("maximized", || {
+        matches!(state(ids[active]), Some(State::Maximized(_))) && host.strip_is_on(ids[active])
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    tabs::restore(&windows[active].identity().unwrap());
+    soon("back to normal", || {
+        matches!(state(ids[active]), Some(State::Normal(_))) && host.strip_is_on(ids[active])
+    });
+
+    let (processor, memory) = idle_use(host.0.id());
+    println!("idle: {processor:.2}% of one core, {memory:.1} MB");
+
+    // A middle-click closes only the tab it hits.
+    let (left, right) = host.tab_among(12, MANY, active);
+    host.click(&shortcut, u16::midpoint(left, right), Button::Middle);
+    soon("the 13th closed", || !is_explorer(ids[12]));
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(ids.iter().filter(|w| is_explorer(**w)).count(), MANY - 1);
+
+    // A crash gives every one of them back.
+    host.0.kill().unwrap();
+    let start = Instant::now();
+    soon("every window has its button again", || {
+        explorer_windows_on_taskbar(&com) == Ok(before + MANY - 1)
+    });
+    println!("all back after a crash: {} ms", start.elapsed().as_millis());
+
+    assert!(processor < 0.5, "too busy while idle: {processor}%");
+    assert!(memory < 60.0, "too much memory: {memory} MB");
 }
 
 /// Only opens Explorer's default folder and looks at it. No strip is running.

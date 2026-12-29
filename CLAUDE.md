@@ -13,6 +13,8 @@ Intent: [docs/intent/explorer-tabs.md](docs/intent/explorer-tabs.md). Spec and p
 - One group: `cargo test -p tabnest --test safety` or `cargo test -p tabnest --test docs`
 - Desktop tests (open and close real windows, ask the owner first):
   `cargo test -p tabnest-e2e --features desktop -- --test-threads=1`
+- The 20-tab test, only with the owner's yes each time:
+  `cargo test -p tabnest-e2e --features desktop --test strip -- --ignored`
 - Dependency audit: `cargo deny check`
 - Everything, plus a release exe: `./build.ps1`
 - Hooks: `pre-commit run --all-files`

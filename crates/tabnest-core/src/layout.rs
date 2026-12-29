@@ -53,8 +53,21 @@ const PLUS: i32 = 30;
 const CROSS: i32 = 24;
 /// Narrower tabs have no ×, so that a click on one can't close it by accident.
 const WITH_CROSS: i32 = 72;
+/// The active tab stays at least this wide, so its name can be read among many.
+const ACTIVE_TAB: i32 = 100;
+/// No tab shrinks below this to make room for the active one.
+const NARROWEST_TAB: i32 = 8;
 /// Title bar kept free so the window can still be dragged.
 const DRAG_SPACE: i32 = 60;
+
+/// Where a tab is drawn, from the strip's own left edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tab {
+    pub left: i32,
+    pub width: i32,
+    /// The left edge and width of the ×, from the tab's own left edge. `None` if tabs are too narrow.
+    pub cross: Option<(i32, i32)>,
+}
 
 /// What is at a point of the strip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,19 +92,41 @@ pub fn strip(free: Area, count: usize, dpi: i32) -> Option<Area> {
     })
 }
 
-/// The left edge and width of each tab, from the strip's own left edge.
+/// Where each tab goes. All are equally wide, until that makes the active one too narrow to read.
 #[must_use]
-pub fn tabs(strip_width: i32, count: usize, dpi: i32) -> Vec<(i32, i32)> {
+pub fn tabs(strip_width: i32, count: usize, active: usize, dpi: i32) -> Vec<Tab> {
     let room = (strip_width - scaled(PLUS, dpi)).max(0);
-    let tab = i32::try_from(count).map_or(0, |c| room / c.max(1));
-    (0..).take(count).map(|n| (n * tab, tab)).collect()
+    let all = i32::try_from(count).unwrap_or(i32::MAX).max(1);
+    let even = room / all;
+    let others = (room - scaled(ACTIVE_TAB, dpi)) / (all - 1).max(1);
+    let (wide, narrow) = if even < scaled(ACTIVE_TAB, dpi) && others >= scaled(NARROWEST_TAB, dpi) {
+        (room - others * (all - 1), others)
+    } else {
+        (even, even)
+    };
+    // Either every tab has a × or none has. Tabs shift when the active one changes, so with a × on
+    // that one only, the second half of a double-click could close a tab.
+    let cross = scaled(CROSS, dpi);
+    let with_cross = even >= scaled(WITH_CROSS, dpi);
+    let mut left = 0;
+    (0..count)
+        .map(|index| {
+            let width = if index == active { wide } else { narrow };
+            let tab = Tab {
+                left,
+                width,
+                cross: with_cross.then_some((width - cross, cross)),
+            };
+            left += width;
+            tab
+        })
+        .collect()
 }
 
-/// The left edge and width of the ×, from its tab's left edge. `None` if the tab is too narrow.
+/// Whether a tab has room for a margin around its name.
 #[must_use]
-pub fn cross(tab_width: i32, dpi: i32) -> Option<(i32, i32)> {
-    let cross = scaled(CROSS, dpi);
-    (tab_width >= scaled(WITH_CROSS, dpi)).then_some((tab_width - cross, cross))
+pub fn is_roomy(tab_width: i32, dpi: i32) -> bool {
+    tab_width >= scaled(WITH_CROSS, dpi)
 }
 
 /// The left edge and width of the **+**.
@@ -103,15 +138,17 @@ pub fn plus(strip_width: i32, dpi: i32) -> (i32, i32) {
 
 /// What is at `x`, counted from the strip's own left edge.
 #[must_use]
-pub fn spot_at(x: i32, strip_width: i32, count: usize, dpi: i32) -> Option<Spot> {
+pub fn spot_at(x: i32, strip_width: i32, count: usize, active: usize, dpi: i32) -> Option<Spot> {
     let inside = |(left, width): (i32, i32), x: i32| (left..left + width).contains(&x);
     if inside(plus(strip_width, dpi), x) {
         return Some(Spot::Plus);
     }
-    let places = tabs(strip_width, count, dpi);
-    let index = places.iter().position(|tab| inside(*tab, x))?;
-    let (left, width) = *places.get(index)?;
-    let on_cross = cross(width, dpi).is_some_and(|cross| inside(cross, x - left));
+    let places = tabs(strip_width, count, active, dpi);
+    let index = places
+        .iter()
+        .position(|tab| inside((tab.left, tab.width), x))?;
+    let tab = places.get(index)?;
+    let on_cross = tab.cross.is_some_and(|cross| inside(cross, x - tab.left));
     Some(if on_cross {
         Spot::Cross(index)
     } else {
@@ -183,19 +220,66 @@ mod tests {
     fn every_point_belongs_to_what_is_drawn_there() {
         for dpi in [96, 144, 192] {
             let width = strip(free(1600), 3, dpi).unwrap().width;
-            for (index, (left, tab)) in tabs(width, 3, dpi).into_iter().enumerate() {
-                let (cross, size) = cross(tab, dpi).unwrap();
-                let at = |x| spot_at(left + x, width, 3, dpi);
+            for (index, tab) in tabs(width, 3, 1, dpi).into_iter().enumerate() {
+                let (cross, size) = tab.cross.unwrap();
+                let at = |x| spot_at(tab.left + x, width, 3, 1, dpi);
                 assert_eq!(at(0), Some(Spot::Tab(index)));
                 assert_eq!(at(cross - 1), Some(Spot::Tab(index)));
                 assert_eq!(at(cross), Some(Spot::Cross(index)));
                 assert_eq!(at(cross + size - 1), Some(Spot::Cross(index)));
             }
             let (left, size) = plus(width, dpi);
-            assert_eq!(spot_at(left, width, 3, dpi), Some(Spot::Plus));
-            assert_eq!(spot_at(left + size - 1, width, 3, dpi), Some(Spot::Plus));
-            assert_eq!(spot_at(-1, width, 3, dpi), None);
-            assert_eq!(spot_at(width, width, 3, dpi), None);
+            assert_eq!(spot_at(left, width, 3, 1, dpi), Some(Spot::Plus));
+            assert_eq!(spot_at(left + size - 1, width, 3, 1, dpi), Some(Spot::Plus));
+            assert_eq!(spot_at(-1, width, 3, 1, dpi), None);
+            assert_eq!(spot_at(width, width, 3, 1, dpi), None);
+        }
+    }
+
+    #[test]
+    fn the_active_tab_stays_readable_among_many() {
+        for active in [0, 7, 19] {
+            let width = strip(free(560), 20, 96).unwrap().width;
+            let all = tabs(width, 20, active, 96);
+            assert!(all[active].width >= 100, "{all:?}");
+            assert!(all.iter().all(|t| t.width >= 15), "{all:?}");
+            // Side by side, without a gap, up to the +.
+            assert!(all.windows(2).all(|t| t[0].left + t[0].width == t[1].left));
+            assert!(all[19].left + all[19].width <= plus(width, 96).0);
+        }
+    }
+
+    #[test]
+    fn tabs_stay_equal_when_nothing_would_be_left_for_the_others() {
+        let all = tabs(200, 20, 3, 96);
+        assert!(all.iter().all(|t| t.width == 8), "{all:?}");
+    }
+
+    #[test]
+    fn a_click_on_a_tab_never_puts_a_cross_under_the_pointer() {
+        for dpi in [96, 120, 144, 192] {
+            for (count, room) in (2..30).flat_map(|c| (100..1900).step_by(50).map(move |r| (c, r)))
+            {
+                let Some(area) = strip(free(room), count, dpi) else {
+                    continue;
+                };
+                for old in [0, count / 2, count - 1] {
+                    // Both ends of what isn't the ×. All points between them lie in the same tab.
+                    for (new, tab) in tabs(area.width, count, old, dpi).iter().enumerate() {
+                        let end = tab.cross.map_or(tab.width, |(cross, _)| cross) - 1;
+                        for x in [tab.left, tab.left + end] {
+                            let first = spot_at(x, area.width, count, old, dpi);
+                            let second = spot_at(x, area.width, count, new, dpi);
+                            assert_eq!(
+                                first,
+                                Some(Spot::Tab(new)),
+                                "{x} {count} {room} {old} {dpi}"
+                            );
+                            assert_eq!(second, first, "{x} {count} {room} {old} {dpi}");
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -203,7 +287,7 @@ mod tests {
     fn a_narrow_tab_cannot_be_closed_by_a_click() {
         let width = strip(free(800), 20, 96).unwrap().width;
         for x in 0..plus(width, 96).0 {
-            let spot = spot_at(x, width, 20, 96);
+            let spot = spot_at(x, width, 20, 4, 96);
             assert!(!matches!(spot, Some(Spot::Cross(_))), "{x}");
         }
     }

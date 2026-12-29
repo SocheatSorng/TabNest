@@ -34,15 +34,21 @@ fn commands_in_the_guides_exist() {
     for file in ["README.md", "CLAUDE.md"] {
         let text = read(file);
         assert!(text.contains("build.ps1"), "{file}");
-        for part in text.split(" -p ").skip(1) {
-            let name = part.split([' ', '`', '\n', '\r']).next().unwrap();
-            let manifest = root().join("crates").join(name).join("Cargo.toml");
-            assert!(manifest.exists(), "{file} names the crate {name}");
-        }
-        for part in text.split(" --test ").skip(1) {
-            let name = part.split([' ', '`', '\n', '\r']).next().unwrap();
-            let source = root().join(format!("crates/tabnest/tests/{name}.rs"));
-            assert!(source.exists(), "{file} names the test {name}");
+        let word = |part: &str| part.split([' ', '`']).next().unwrap().to_owned();
+        for line in text.lines() {
+            let mut its_crate = None;
+            for part in line.split(" -p ").skip(1) {
+                let name = word(part);
+                let manifest = root().join("crates").join(&name).join("Cargo.toml");
+                assert!(manifest.exists(), "{file} names the crate {name}");
+                its_crate = Some(name);
+            }
+            for part in line.split(" --test ").skip(1) {
+                let name = word(part);
+                let its_crate = its_crate.as_deref().expect("a test needs its crate");
+                let source = root().join(format!("crates/{its_crate}/tests/{name}.rs"));
+                assert!(source.exists(), "{file} names the test {name}");
+            }
         }
     }
 }

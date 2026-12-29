@@ -8,13 +8,13 @@ use std::marker::PhantomData;
 use std::sync::OnceLock;
 use tabnest_core::explorer::WindowId;
 use tabnest_core::group::Pick;
-use tabnest_core::layout::{Area, Spot, cross, plus, scaled, spot_at, tabs};
+use tabnest_core::layout::{Area, Spot, is_roomy, plus, scaled, spot_at, tabs};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CreateFontW,
-    CreateSolidBrush, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FillRect, HDC,
-    InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor,
+    CreateSolidBrush, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FillRect,
+    HDC, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor,
     TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -34,6 +34,8 @@ use windows::core::{PCWSTR, Result, w};
 pub const CLASS: PCWSTR = w!("TabNestStrip");
 
 const BACK: COLORREF = COLORREF(0x00D8_D8D8);
+/// The lines between tabs.
+const LINE: COLORREF = COLORREF(0x00B0_B0B0);
 const ACTIVE: COLORREF = COLORREF(0x00FF_FFFF);
 const TEXT: COLORREF = COLORREF(0x0020_2020);
 
@@ -80,7 +82,7 @@ impl Shared {
         let inside = (0..self.height).contains(&y);
         let count = self.view.tabs.len();
         inside
-            .then(|| spot_at(x, self.width, count, self.view.dpi))
+            .then(|| spot_at(x, self.width, count, self.view.active, self.view.dpi))
             .flatten()
     }
 
@@ -379,11 +381,11 @@ fn paint(window: HWND) {
 fn draw(canvas: HDC, shared: &Shared, height: i32) {
     let view = &shared.view;
     let gap = scaled(1, view.dpi);
-    let margin = scaled(10, view.dpi);
     // SAFETY: `canvas` is live for the whole call. Every brush and the font are deleted once, after
     // their last use, and each text buffer outlives its drawing call.
     unsafe {
         let (back, active) = (CreateSolidBrush(BACK), CreateSolidBrush(ACTIVE));
+        let line = CreateSolidBrush(LINE);
         let font = CreateFontW(
             -scaled(12, view.dpi),
             0,
@@ -411,8 +413,9 @@ fn draw(canvas: HDC, shared: &Shared, height: i32) {
                 DrawTextW(canvas, &mut text, &raw mut area, style);
             }
         };
-        let places = tabs(shared.width, view.tabs.len(), view.dpi);
-        for (index, ((_, name), (left, width))) in view.tabs.iter().zip(places).enumerate() {
+        let places = tabs(shared.width, view.tabs.len(), view.active, view.dpi);
+        for (index, ((_, name), tab)) in view.tabs.iter().zip(places).enumerate() {
+            let (left, width) = (tab.left, tab.width);
             let mut box_ = RECT {
                 left,
                 top: 0,
@@ -421,7 +424,13 @@ fn draw(canvas: HDC, shared: &Shared, height: i32) {
             };
             let brush = if index == view.active { active } else { back };
             FillRect(canvas, &raw const box_, brush);
-            if let Some((cross, size)) = cross(width, view.dpi) {
+            let end = RECT {
+                left: box_.right,
+                right: left + width,
+                ..box_
+            };
+            FillRect(canvas, &raw const end, line);
+            if let Some((cross, size)) = tab.cross {
                 let area = RECT {
                     left: left + cross,
                     right: left + cross + size - gap,
@@ -429,11 +438,18 @@ fn draw(canvas: HDC, shared: &Shared, height: i32) {
                 };
                 write("×", area, DT_CENTER);
                 box_.right = left + cross;
+            }
+            // On a narrow tab every pixel goes to the name, and none to dots.
+            let (margin, end) = if is_roomy(width, view.dpi) {
+                (scaled(10, view.dpi), DT_END_ELLIPSIS)
             } else {
+                (scaled(3, view.dpi), DT_LEFT)
+            };
+            if tab.cross.is_none() {
                 box_.right -= margin;
             }
             box_.left += margin;
-            write(name, box_, DT_END_ELLIPSIS);
+            write(name, box_, end);
         }
         let (left, width) = plus(shared.width, view.dpi);
         let area = RECT {
@@ -448,13 +464,16 @@ fn draw(canvas: HDC, shared: &Shared, height: i32) {
         let _ = DeleteObject(font.into());
         let _ = DeleteObject(back.into());
         let _ = DeleteObject(active.into());
+        let _ = DeleteObject(line.into());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC};
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, GetDC, GetPixel, ReleaseDC,
+    };
 
     const A: WindowId = WindowId(11);
     const B: WindowId = WindowId(22);
@@ -514,6 +533,44 @@ mod tests {
         }
         // SAFETY: made above, and not used again.
         assert!(unsafe { DeleteDC(canvas) }.as_bool());
+    }
+
+    /// The lines between tabs used to keep bits of old names when the tabs shifted.
+    #[test]
+    #[allow(
+        clippy::multiple_unsafe_ops_per_block,
+        reason = "one drawing sequence with one shared safety argument"
+    )]
+    fn drawing_leaves_nothing_of_the_old_picture() {
+        const OLD: COLORREF = COLORREF(0x0000_00FF);
+        let mut strip = strip();
+        strip.view.tabs = vec![(A, "a".into()); 20];
+        // SAFETY: every handle made here is let go once at the end, after its last use.
+        let left = unsafe {
+            let screen = GetDC(None);
+            let canvas = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, strip.width, 30);
+            let previous = SelectObject(canvas, bitmap.into());
+            let red = CreateSolidBrush(OLD);
+            let all = RECT {
+                left: 0,
+                top: 0,
+                right: strip.width,
+                bottom: 30,
+            };
+            FillRect(canvas, &raw const all, red);
+            draw(canvas, &strip, 30);
+            let left: Vec<_> = (0..strip.width)
+                .filter(|x| GetPixel(canvas, *x, 1) == OLD)
+                .collect();
+            SelectObject(canvas, previous);
+            let _ = DeleteObject(red.into());
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(canvas);
+            ReleaseDC(None, screen);
+            left
+        };
+        assert_eq!(left, [], "old pixels");
     }
 
     #[test]

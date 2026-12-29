@@ -50,6 +50,13 @@ Results so far (2026-12-29, real Explorer windows, release build):
 - Task 6 also showed that Explorer gives a window the focus when it maximizes it, and drops the focus of
   a window it is still restoring. So TabNest waits until both windows are done, at most a moment, before
   it gives the moved tab the focus. Before that, about one move in ten left the focus elsewhere.
+- Task 7, with 20 tabs in a window 700 wide: a click switches in about 20 ms, Ctrl+Tab in 105 ms
+  (longest 126). TabNest and its guard use 22 MB together, and too little processor time to measure over
+  15 seconds. After a crash all 19 remaining windows were normal again in 1.5 seconds.
+- Names were blank at that width, so the active tab now stays at least 100 wide and the others shrink.
+  They then show about one letter in a small window and more in a maximized one. Narrow tabs have no ×,
+  because tabs shift when the active one changes, and a double-click could then close one.
+- Not measured yet: how much memory Explorer itself needs for 20 windows.
 
 Checkpoints with the owner: after task 5 (a first try with **+**, **×** and shortcuts) and after task 8
 (continue, change or stop).
