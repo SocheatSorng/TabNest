@@ -1082,6 +1082,25 @@ fn idle_use(process: u32) -> (f64, f64) {
     (numbers[1], numbers[2])
 }
 
+/// How many Explorer processes there are, and the memory in MB that only they use. Reads two numbers
+/// about each, and nothing about what the owner has open.
+fn explorer_use() -> (f64, f64) {
+    const ASK: &str = "$all = @(Get-Process explorer); \
+        $m = ($all | Measure-Object PrivateMemorySize64 -Sum).Sum; \
+        [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0} {1}', \
+        $all.Count, ($m / 1MB))";
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", ASK])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let numbers: Vec<f64> = text
+        .split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect();
+    (numbers[0], numbers[1])
+}
+
 /// Opens many windows, so only with the owner's yes each time.
 #[test]
 #[ignore = "opens 20 windows; ask the owner first"]
@@ -1089,6 +1108,7 @@ fn twenty_tabs_stay_usable() {
     const MANY: usize = 20;
     let com = Com::start().unwrap();
     let before = settled_taskbar(&com);
+    let (processes, without) = explorer_use();
     let first = TestWindow::open(&com).unwrap();
     first.move_to(60, 60).unwrap();
     std::thread::sleep(Duration::from_millis(500));
@@ -1160,6 +1180,12 @@ fn twenty_tabs_stay_usable() {
 
     let (processor, memory) = idle_use(host.0.id());
     println!("idle: {processor:.2}% of one core, {memory:.1} MB");
+    let (processes_now, with) = explorer_use();
+    println!(
+        "Explorer: {without:.0} MB in {processes} processes before, {with:.0} MB in {processes_now} with \
+         {MANY} more windows, so {:.1} MB each",
+        (with - without) / 20.0
+    );
 
     // A middle-click closes only the tab it hits.
     let (left, right) = host.tab_among(12, MANY, active);
