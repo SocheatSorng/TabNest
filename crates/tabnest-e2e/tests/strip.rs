@@ -846,7 +846,12 @@ fn shortcuts_switch_tabs_and_belong_to_them_only() {
         matches!(state(ids[1]), Some(State::Maximized(_))) && host.strip_is_on(ids[1])
     });
     std::thread::sleep(Duration::from_millis(700));
-    assert!(press_claimed(false, W), "Ctrl+W is not claimed");
+    assert!(
+        press_claimed(false, W),
+        "Ctrl+W is not claimed; the focus is on {:?} ({}), the tabs are {ids:?}",
+        focused(),
+        kind(focused())
+    );
     let done = wait_for(|| {
         let maximized = matches!(state(ids[2]), Some(State::Maximized(_)));
         (focused() == ids[2] && maximized && host.strip_is_on(ids[2])).then_some(())
