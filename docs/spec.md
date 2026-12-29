@@ -49,7 +49,7 @@ kept in one crate.
 
 ## Commands
 
-These will exist once phase 0 is done.
+The desktop tests arrive in phase 1. The rest work now.
 
 ```
 Run:     cargo run -p tabnest
@@ -66,9 +66,9 @@ Audit:   cargo deny check
 crates/tabnest-core/  Tab and group rules, settings, recovery record. No Windows calls, no unsafe
 crates/tabnest-win/   Every Windows API call, and all unsafe code
 crates/tabnest/       The program: strip, tray icon, settings, guard process
-crates/tabnest-e2e/   Tests that drive real Explorer windows on throwaway folders
-tools/ui-harness/     Draws the strip with fake tabs for screenshots
-installer/            Inno Setup script
+crates/tabnest-e2e/   (Phase 1) Tests that drive real Explorer windows on throwaway folders
+tools/ui-harness/     (Phase 3) Draws the strip with fake tabs for screenshots
+installer/            (Phase 4) Inno Setup script
 docs/                 Intent, this spec, one plan per phase, recovery guide
 ```
 
@@ -115,7 +115,7 @@ pub fn close(&mut self, tab: TabId) -> Option<TabId> {
 
 | Phase | Delivers | Done when |
 |---|---|---|
-| 0. Foundation | Repo, license, lint, tests, security checks, CI files, build script | Lint, tests and build pass on an empty program |
+| 0. Foundation (built 2026-12-29) | Repo, license, lint, tests, security checks, CI files, build script | Lint, tests and build pass on an empty program |
 | 1. Proof | Rough strip on real Explorer windows, guard process, measurements | The phase 1 gate below passes |
 | 2. Tabs | **+**, close, switch, shortcuts, opened folders become tabs | A day of use with one Explorer window |
 | 3. Polish | Final look, drag to reorder and drag out, light/dark, scaling, two monitors | UI pass clean on both of the owner's displays |

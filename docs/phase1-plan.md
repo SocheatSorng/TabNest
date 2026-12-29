@@ -1,0 +1,71 @@
+# Phase 1 plan: proof
+
+Status: proposed, waiting for the owner's approval.
+Spec: [spec.md](spec.md). Tasks are tracked in PhaseBoard, key TABN.
+
+## Question to answer
+
+Can a separate program group real Explorer windows into tabs smoothly, and always give them back? The
+targets are in the "Phase 1 gate" section of the spec.
+
+What comes out is a rough strip: plain boxes with folder names, click to switch. No **+**, shortcuts,
+dragging, colours or settings. Those are phases 2 to 4.
+
+## Order
+
+Recovery comes before anything that changes a window, so no step can strand one.
+
+| # | Task | Done when |
+|---|---|---|
+| 1 | See Explorer windows | TabNest lists open folder windows with their folders, and notices ones that open, close, move or change folder. Control Panel and Open/Save dialogs are ignored |
+| 2 | Desktop test kit | Tests open and close their own Explorer windows on temporary folders, and refuse to touch any other window |
+| 3 | Recovery record and guard process | Force-ending TabNest brings back every window it had changed. If both processes are ended, the next start repairs the rest |
+| 4 | Choose how inactive tabs are kept | Hide and stack are both measured, one is chosen, and the reason is recorded in the spec |
+| 5 | Rough strip | It follows moving, resizing, snapping, maximizing and minimizing, in the title bar or above the window |
+| 6 | Opened folders become tabs | A folder opened elsewhere joins the group, and the time it was visible on its own is measured |
+| 7 | Run the gate | Every target in the spec is measured on the release build and the results are recorded |
+
+Checkpoints with the owner: after task 3 (recovery works), after task 5 (a first look at the strip),
+and after task 7 (continue, change or stop).
+
+## Design decisions
+
+**Window identity.** Windows reuses window numbers. The record stores the number, process, process start
+time and window class, and all must match before TabNest touches a window.
+
+**Recovery record.** It is written to disk before a window is changed, not after. It holds window
+numbers and positions, never folder names. It is a plain text file with a version number, so an old
+format is never read as a new one.
+
+**Guard process.** The same exe started in a second mode. It waits for the main process to end, repairs
+the windows and exits. It does nothing else.
+
+**Hide or stack:**
+
+| | Hide inactive windows | Stack them behind the active one |
+|---|---|---|
+| Alt+Tab and taskbar | Clean: one entry | Each tab may still show, needs extra work |
+| If both processes are killed | Tabs stay invisible until the next start | Windows are still there |
+| Moving the window | Only the active one moves | All must move, or catch up on switching |
+
+Hiding is the likely choice for the clean Alt+Tab. Task 4 decides it with measurements.
+
+**No new dependencies.** Only more features of the `windows` crate already in use.
+
+## Effect on the owner's PC
+
+- Tests use only windows they opened. Windows will still flash open and shut for a few minutes, so I
+  ask before each desktop run.
+- The "restart Explorer" check closes every open folder window and blinks the taskbar. It runs once,
+  only after the owner says it is a good time.
+- Nothing is installed, and the registry isn't changed.
+
+## Risks
+
+| Risk | What we do |
+|---|---|
+| Windows arrive too late to avoid a visible flash | Measure it. Under 250 ms passes the gate, and the owner judges how it feels |
+| Explorer fights changes to its own windows | Prefer the calls Windows supports between programs, and stop at the first sign of instability |
+| The Quick Access Toolbar covers the title bar | Fall back to a strip above the window |
+| A slow or stuck Explorer window blocks TabNest | Use the non-waiting forms of window calls, so one stuck window can't freeze the rest |
+| Snapping and maximizing leave no room above the window | Shrink the window by the strip's height, and put it back on exit |
