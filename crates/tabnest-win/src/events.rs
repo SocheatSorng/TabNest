@@ -1,4 +1,4 @@
-//! Hears about windows opening, closing, moving and changing title.
+//! Hears about windows opening, closing, moving, changing title and getting the focus.
 //!
 //! Windows queues these events and delivers them to our own thread, so nothing of ours runs
 //! inside another program.
@@ -11,8 +11,9 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
-    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW,
-    PM_REMOVE, PeekMessageW, QS_ALLINPUT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, MSG,
+    MsgWaitForMultipleObjects, OBJID_WINDOW, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 use windows::core::{Error, Result};
 
@@ -35,6 +36,7 @@ impl Watcher {
             thread_bound: PhantomData,
         };
         for (first, last) in [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW),
             (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE),
         ] {
@@ -96,6 +98,7 @@ extern "system" fn on_event(
         EVENT_OBJECT_DESTROY => Signal::Destroyed,
         EVENT_OBJECT_LOCATIONCHANGE => Signal::Moved,
         EVENT_OBJECT_NAMECHANGE => Signal::Renamed,
+        EVENT_SYSTEM_FOREGROUND => Signal::Focused,
         _ => return,
     };
     HEARD.with_borrow_mut(|heard| heard.push((WindowId(window.0 as isize), signal)));

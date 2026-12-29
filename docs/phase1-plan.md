@@ -42,6 +42,10 @@ Results so far (2026-12-29, real Explorer windows):
   Explorer has to redraw a hidden window from nothing. A stacked one is already drawn.
 - Task 4b: with two windows grouped, the taskbar shows one button for them. The second button came back
   after 5 of 5 crashes, after a normal end, and at the next start when the guard was ended too.
+- Task 5: the strip fits in the title bar, beside the Quick Access Toolbar, so no strip above the window
+  is needed. On three test windows it followed moving (21 ms), maximizing, minimizing and restoring,
+  with the stacked tabs exactly behind. After a crash each window went back to where it was before
+  TabNest moved it. Not tested yet: real snapping, and dragging a window's edge by hand.
 - Bringing a tab forward only works while TabNest has the user's last click or key. Otherwise Windows
   refuses, or brings another program forward. So TabNest gives the new tab the focus first.
 - The test windows ran in separate Explorer processes, because the tests started them. Windows opened
@@ -56,8 +60,8 @@ and after task 7 (continue, change or stop).
 time and window class, and all must match before TabNest touches a window.
 
 **Recovery record.** It is written to disk before a window is changed, not after. It holds window
-and process numbers, never folder names. Positions are added in task 5, when TabNest first resizes a
-window. It is a plain text file with a version number, so an old
+and process numbers, never folder names. Since task 5 it
+also holds where each window was before TabNest first moved it (format 2). It is a plain text file with a version number, so an old
 format is never read as a new one.
 
 **Guard process.** The same exe started in a second mode. It holds a pipe from the main process, which

@@ -2,4 +2,5 @@
 #![cfg(windows)]
 #![forbid(unsafe_code)]
 
+pub mod app;
 pub mod session;

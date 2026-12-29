@@ -44,6 +44,8 @@ pub enum Signal {
     Destroyed,
     Moved,
     Renamed,
+    /// Got the focus.
+    Focused,
 }
 
 /// What it means for an Explorer window.
@@ -55,6 +57,8 @@ pub enum Change {
     Moved,
     /// The title changed, so it probably shows another folder now.
     Renamed,
+    /// Got the focus, for example through Alt+Tab.
+    Focused,
 }
 
 /// Remembers which windows are Explorer's, because a closed window can't be asked any more.
@@ -88,6 +92,7 @@ impl Tracker {
             Signal::Destroyed => self.known.remove(&window).then_some(Change::Closed),
             Signal::Moved if known => Some(Change::Moved),
             Signal::Renamed if known => Some(Change::Renamed),
+            Signal::Focused if known => Some(Change::Focused),
             _ => None,
         }
     }
@@ -174,6 +179,10 @@ mod tests {
     fn known_windows_report_moves_renames_and_closing() {
         let mut tracker = Tracker::new([WINDOW]);
         let unasked = || panic!("a known window needs no check");
+        assert_eq!(
+            tracker.handle(WINDOW, Signal::Focused, unasked),
+            Some(Change::Focused)
+        );
         assert_eq!(
             tracker.handle(WINDOW, Signal::Moved, unasked),
             Some(Change::Moved)

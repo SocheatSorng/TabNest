@@ -9,7 +9,7 @@ publish.workspace = true
 
 [features]
 # Lets the desktop tests close, move and navigate the windows they opened. Never in the program.
-test-hooks = ["windows/Win32_Graphics_Gdi", "windows/Win32_UI_Input_KeyboardAndMouse"]
+test-hooks = ["windows/Win32_UI_Input_KeyboardAndMouse"]
 
 [dependencies]
 tabnest-core.workspace = true
@@ -18,12 +18,16 @@ tabnest-core.workspace = true
 windows = { workspace = true, features = [
     "Wdk_System_SystemServices",
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
     "Win32_System_Com",
+    "Win32_System_LibraryLoader",
     "Win32_System_Ole",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",

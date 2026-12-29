@@ -2,14 +2,17 @@
 
 use crate::explorer::{handle, is_explorer};
 use tabnest_core::explorer::WindowId;
+use tabnest_core::layout::{Area, Place, Shown};
 use tabnest_core::recovery::Identity;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, RECT};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, GetWindowThreadProcessId, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SetForegroundWindow, SetWindowPos,
+    GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, SHOW_WINDOW_CMD, SW_SHOWMAXIMIZED,
+    SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindowAsync,
+    WINDOWPLACEMENT, WPF_ASYNCWINDOWPLACEMENT,
 };
 
 /// What tells this Explorer window from any other. `None` if it isn't an Explorer window.
@@ -82,6 +85,107 @@ pub fn place_behind(new: &Identity, old: &Identity) {
             SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE,
         )
     };
+}
+
+/// Where a window is and how it is shown, so it can be put back later. `None` if it is gone.
+#[must_use]
+pub fn place(window: WindowId) -> Option<Place> {
+    let mut found = WINDOWPLACEMENT {
+        length: u32::try_from(size_of::<WINDOWPLACEMENT>()).ok()?,
+        ..Default::default()
+    };
+    // SAFETY: `found` is a live out-pointer that states its own size.
+    unsafe { GetWindowPlacement(handle(window), &raw mut found) }.ok()?;
+    let shown = match SHOW_WINDOW_CMD(found.showCmd.cast_signed()) {
+        SW_SHOWMAXIMIZED => Shown::Maximized,
+        SW_SHOWMINIMIZED => Shown::Minimized,
+        _ => Shown::Normal,
+    };
+    let mut rect = found.rcNormalPosition;
+    if shown == Shown::Normal {
+        // Unlike the other, this one is also right for a window snapped to a screen edge.
+        // SAFETY: `rect` is a live out-pointer.
+        unsafe { GetWindowRect(handle(window), &raw mut rect) }.ok()?;
+    }
+    Some(Place {
+        shown,
+        area: Area {
+            left: rect.left,
+            top: rect.top,
+            width: rect.right - rect.left,
+            height: rect.bottom - rect.top,
+        },
+    })
+}
+
+/// Puts a window back where `place` found it, without waiting for Explorer.
+pub fn put_back(recorded: &Identity, to: Place) {
+    if !still_exists(recorded) || place(recorded.window) == Some(to) {
+        return;
+    }
+    let Area {
+        left,
+        top,
+        width,
+        height,
+    } = to.area;
+    if to.shown == Shown::Normal {
+        restore(recorded);
+        let flags = SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOZORDER;
+        // SAFETY: only plain values are passed.
+        let _ = unsafe {
+            SetWindowPos(
+                handle(recorded.window),
+                None,
+                left,
+                top,
+                width,
+                height,
+                flags,
+            )
+        };
+        return;
+    }
+    let shown = if to.shown == Shown::Maximized {
+        SW_SHOWMAXIMIZED
+    } else {
+        SW_SHOWMINNOACTIVE
+    };
+    let old = WINDOWPLACEMENT {
+        length: u32::try_from(size_of::<WINDOWPLACEMENT>()).unwrap_or_default(),
+        flags: WPF_ASYNCWINDOWPLACEMENT,
+        showCmd: shown.0.cast_unsigned(),
+        rcNormalPosition: RECT {
+            left,
+            top,
+            right: left.saturating_add(width),
+            bottom: top.saturating_add(height),
+        },
+        ..Default::default()
+    };
+    // SAFETY: `old` is live and states its own size.
+    let _ = unsafe { SetWindowPlacement(handle(recorded.window), &raw const old) };
+}
+
+/// Changes how a window is shown, without waiting for Explorer.
+fn show_as(recorded: &Identity, how: SHOW_WINDOW_CMD) {
+    if still_exists(recorded) {
+        // SAFETY: only plain values are passed.
+        let _ = unsafe { ShowWindowAsync(handle(recorded.window), how) };
+    }
+}
+
+pub fn minimize(recorded: &Identity) {
+    show_as(recorded, SW_SHOWMINNOACTIVE);
+}
+
+pub fn maximize(recorded: &Identity) {
+    show_as(recorded, SW_SHOWMAXIMIZED);
+}
+
+/// Back to its normal size, from minimized or maximized.
+pub fn restore(recorded: &Identity) {
+    show_as(recorded, SW_SHOWNOACTIVATE);
 }
 
 /// Gives a window the focus and brings it to the front.

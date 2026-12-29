@@ -1,17 +1,18 @@
-//! Looks after the windows in `TabNest`'s care, and gives every one its taskbar button back however
-//! `TabNest` ends. The windows themselves always stay open and on the screen.
+//! Looks after the windows in `TabNest`'s care, and puts every one back as it was however `TabNest`
+//! ends: its taskbar button, and its old place if it was moved. The windows always stay open.
 //!
-//! - Ends normally: `Session` puts the buttons back when dropped.
+//! - Ends normally: `Session` puts them back when dropped.
 //! - Crashes or is force-ended: the guard process does it.
 //! - Both are ended: the next start does it.
 
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::WindowId;
-use tabnest_core::recovery::Record;
+use tabnest_core::recovery::{Identity, Record};
 use tabnest_win::tabs;
 use tabnest_win::taskbar::Taskbar;
 
@@ -20,6 +21,8 @@ pub const GUARD: &str = "--guard";
 
 /// How long to wait for a guard that is still repairing.
 const LOCK_LIMIT: Duration = Duration::from_secs(5);
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub struct Session {
     folder: PathBuf,
@@ -60,15 +63,39 @@ impl Session {
         self.record.add(identity)
     }
 
+    /// Stops caring for a window that has closed.
+    ///
+    /// # Errors
+    /// If the record can't be written.
+    pub fn forget(&mut self, window: WindowId) -> io::Result<()> {
+        self.record.retain(|e| e.identity.window != window)
+    }
+
+    #[must_use]
+    pub fn find(&self, window: WindowId) -> Option<Identity> {
+        self.record.find(window).map(|e| e.identity)
+    }
+
+    /// Call right before moving or resizing a window, so it can be put back. Returns what
+    /// identifies it, which is needed to move it.
+    ///
+    /// # Errors
+    /// If the window was never adopted, is gone, or can't be recorded. It must then not be moved.
+    pub fn before_moving(&mut self, window: WindowId) -> io::Result<Identity> {
+        let entry = self.record.find(window).ok_or(io::ErrorKind::NotFound)?;
+        if entry.before.is_none() {
+            let place = tabs::place(window).ok_or(io::ErrorKind::NotFound)?;
+            self.record.remember_place(window, place)?;
+        }
+        Ok(entry.identity)
+    }
+
     /// Gives a window in care its taskbar button, or takes it away.
     ///
     /// # Errors
     /// If the window was never adopted or is gone, or the taskbar can't be reached.
     pub fn set_button(&self, window: WindowId, shown: bool) -> io::Result<()> {
-        let known = self
-            .record
-            .find(window)
-            .is_some_and(|i| tabs::still_exists(&i));
+        let known = self.find(window).is_some_and(|i| tabs::still_exists(&i));
         if !known {
             return Err(io::ErrorKind::NotFound.into());
         }
@@ -110,13 +137,15 @@ fn start_guard(folder: &Path) -> io::Result<Child> {
     Command::new(std::env::current_exe()?)
         .arg(GUARD)
         .arg(folder)
+        // A console of its own, so Ctrl+C or closing the terminal can't end the guard too.
+        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
 }
 
-/// The guard process: waits for `TabNest` to end, puts the buttons back, and stops.
+/// The guard process: waits for `TabNest` to end, puts the windows back, and stops.
 ///
 /// # Errors
 /// If a new copy of `TabNest` is already running, which has then done the repair itself.
@@ -144,8 +173,17 @@ fn lock(folder: &Path) -> io::Result<File> {
     }
 }
 
-/// Puts back the button of every recorded window that still exists. If the taskbar can't be reached,
+/// Puts every recorded window that still exists back as it was. If the taskbar can't be reached,
 /// the window stays recorded and the next start tries again.
 fn repair(record: &mut Record, taskbar: &Taskbar) -> io::Result<()> {
-    record.retain(|i| tabs::still_exists(i) && taskbar.add(i.window).is_err())
+    record.retain(|entry| {
+        let window = &entry.identity;
+        if !tabs::still_exists(window) {
+            return false;
+        }
+        if let Some(before) = entry.before {
+            tabs::put_back(window, before);
+        }
+        taskbar.add(window.window).is_err()
+    })
 }

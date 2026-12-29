@@ -2,5 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod explorer;
+pub mod group;
+pub mod layout;
 pub mod recovery;
 pub mod support;

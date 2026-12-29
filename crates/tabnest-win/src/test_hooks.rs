@@ -2,8 +2,10 @@
 
 use crate::com::Com;
 use crate::explorer::{browsers, handle, read};
+use crate::titlebar::State;
 use std::time::{Duration, Instant};
 use tabnest_core::explorer::WindowId;
+use tabnest_core::layout::Area;
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
@@ -18,8 +20,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::IWebBrowser2;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GA_ROOT, GetAncestor, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_HOTKEY,
+    AllowSetForegroundWindow, FindWindowExW, GA_ROOT, GetAncestor, GetWindowThreadProcessId,
+    IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_HOTKEY, WM_LBUTTONDOWN, WM_RBUTTONUP,
     WindowFromPoint,
 };
 use windows::core::{BSTR, Interface, Result, w};
@@ -100,6 +103,50 @@ pub fn window_at(x: i32, y: i32) -> WindowId {
     let part = unsafe { WindowFromPoint(POINT { x, y }) };
     // SAFETY: takes a plain window number. A stale one returns none.
     WindowId(unsafe { GetAncestor(part, GA_ROOT) }.0 as isize)
+}
+
+/// The tab strip of one process: its window number, and where it is if it can be seen.
+#[must_use]
+pub fn strip_of(process: u32) -> Option<(WindowId, Option<Area>)> {
+    let mut last = None;
+    // SAFETY: a plain window number and fixed text. The search ends with an error.
+    while let Ok(window) = unsafe { FindWindowExW(None, last, crate::strip::CLASS, None) } {
+        last = Some(window);
+        let mut owner = 0;
+        // SAFETY: `owner` is a live out-pointer.
+        unsafe { GetWindowThreadProcessId(window, Some(&raw mut owner)) };
+        if owner != process {
+            continue;
+        }
+        let id = WindowId(window.0 as isize);
+        // SAFETY: takes a plain window number.
+        let visible = unsafe { IsWindowVisible(window) }.as_bool();
+        let area = match crate::titlebar::state(id) {
+            Some(State::Normal(area)) if visible => Some(area),
+            _ => None,
+        };
+        return Some((id, area));
+    }
+    None
+}
+
+/// Clicks a strip without moving the mouse pointer. Call right after `Shortcut::press`, whose
+/// right to move the focus is passed on, as with a real click.
+///
+/// # Errors
+/// If the strip is gone.
+pub fn click_strip(process: u32, x: u16, right_button: bool) -> Result<()> {
+    let (strip, _) = strip_of(process).ok_or(E_INVALIDARG)?;
+    // SAFETY: takes a plain process number.
+    let _ = unsafe { AllowSetForegroundWindow(process) };
+    let message = if right_button {
+        WM_RBUTTONUP
+    } else {
+        WM_LBUTTONDOWN
+    };
+    let point = LPARAM(isize::try_from((10 << 16) | u32::from(x)).unwrap_or(0));
+    // SAFETY: these messages carry only a point.
+    unsafe { PostMessageW(Some(handle(strip)), message, WPARAM(0), point) }
 }
 
 /// Shows another folder in the same window.

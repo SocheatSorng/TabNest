@@ -1,7 +1,7 @@
 //! Opens, checks and closes the tests' own windows.
 
 use crate::is_inside;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -139,4 +139,35 @@ impl Drop for TestWindow<'_> {
 #[must_use]
 pub fn windows(com: &Com) -> Vec<ExplorerWindow> {
     open_windows(com).unwrap_or_default()
+}
+
+/// The stand-in's own data folder, so the real one is never used.
+pub struct DataFolder(PathBuf);
+
+impl DataFolder {
+    /// # Errors
+    /// If the folder can't be made.
+    pub fn new(name: &str) -> std::io::Result<Self> {
+        let name = format!("tabnest-data-{}-{name}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for DataFolder {
+    fn drop(&mut self) {
+        // A guard may still be letting go of its lock file.
+        wait_for(|| {
+            for file in ["recovery.txt", "recovery.tmp", "tabnest.lock"] {
+                let _ = std::fs::remove_file(self.0.join(file));
+            }
+            std::fs::remove_dir(&self.0).ok()
+        });
+    }
 }

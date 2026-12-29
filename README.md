@@ -26,6 +26,7 @@ In your project folder:
 | Task | Command |
 |---|---|
 | Run | `cargo run -p tabnest` |
+| Try the rough tabs on the folder windows open now | `cargo run -p tabnest -- try` |
 | Test | `cargo test --workspace --locked` |
 | Everything, plus a release exe in `dist\` | `.\build.ps1` |
 

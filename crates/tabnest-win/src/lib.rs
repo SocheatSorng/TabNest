@@ -5,10 +5,12 @@
 pub mod com;
 pub mod events;
 pub mod explorer;
+pub mod strip;
 pub mod tabs;
 pub mod taskbar;
 #[cfg(feature = "test-hooks")]
 pub mod test_hooks;
+pub mod titlebar;
 pub mod version;
 
 /// True only in the desktop tests' build.

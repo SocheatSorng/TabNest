@@ -7,41 +7,16 @@
 )]
 
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use tabnest_core::explorer::WindowId;
-use tabnest_e2e::kit::{TestWindow, wait_for};
+use tabnest_e2e::kit::{DataFolder, TestWindow, wait_for};
 use tabnest_win::com::Com;
 use tabnest_win::test_hooks::explorer_windows_on_taskbar;
-
-/// The stand-in's own data folder, so the real one is never used.
-struct DataFolder(PathBuf);
-
-impl DataFolder {
-    fn new(name: &str) -> Self {
-        let name = format!("tabnest-data-{}-{name}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for DataFolder {
-    fn drop(&mut self) {
-        // A guard may still be letting go of its lock file.
-        wait_for(|| {
-            for file in ["recovery.txt", "recovery.tmp", "tabnest.lock"] {
-                let _ = std::fs::remove_file(self.0.join(file));
-            }
-            std::fs::remove_dir(&self.0).ok()
-        });
-    }
-}
 
 /// Starts the stand-in and waits until it has grouped `windows`. Also returns its guard's number.
 fn start(data: &DataFolder, windows: &[WindowId]) -> (Child, u32) {
     let mut host = Command::new(env!("CARGO_BIN_EXE_test-host"))
-        .arg(&data.0)
+        .arg(data.path())
         .args(windows.iter().map(|w| w.0.to_string()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -71,7 +46,7 @@ fn buttons_come_back_however_tabnest_ends() {
     let windows = [first.id, second.id];
     let (grouped, normal) = (before + 1, before + 2);
     assert!(taskbar_shows(&com, normal), "two buttons at first");
-    let data = DataFolder::new("ends");
+    let data = DataFolder::new("ends").unwrap();
 
     for round in 0..5 {
         let (mut host, _) = start(&data, &windows);
