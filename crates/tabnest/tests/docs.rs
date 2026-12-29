@@ -86,16 +86,20 @@ fn guides_run_the_same_checks_as_the_build_and_ci() {
 #[test]
 fn menu_items_in_the_readme_exist() {
     let menu = read("crates/tabnest-win/src/menu.rs").replace('&', "");
-    for item in ["Move to its own window", "Quit TabNest"] {
-        assert!(read("README.md").contains(&format!("**{item}**")), "{item}");
-        assert!(menu.contains(&format!("\"{item}\"")), "{item}");
-    }
+    let item = "Move to its own window";
+    assert!(read("README.md").contains(&format!("**{item}**")));
+    assert!(menu.contains(&format!("\"{item}\"")));
+    assert!(
+        !menu.contains("Quit TabNest"),
+        "quitting is only at the icon"
+    );
     let tray = read("crates/tabnest-win/src/tray.rs").replace('&', "");
     for item in [
         "Open folders as tabs",
         "Start with Windows",
         "Pause",
         "Resume",
+        "Quit TabNest",
     ] {
         assert!(read("README.md").contains(&format!("**{item}**")), "{item}");
         assert!(tray.contains(&format!("\"{item}\"")), "{item}");

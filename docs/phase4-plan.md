@@ -91,6 +91,8 @@ Until now that only happened once, at the end.
   two programs: keeping the strip out of the glass effect left it missing there and floating over other previews.
   A copy owned by the window showed correctly, 3 of 3 times, but only if it was made before the preview began.
   While it exists, a frozen TabNest could hold up Explorer's input, so the owner chose to leave the preview alone.
+- **Quit TabNest** is no longer in a tab's right-click menu, where it was easy to click by accident (the owner's
+  choice). It stays in the menu of the icon beside the clock.
 - Still open in task 8: the owner's install, day of use and uninstall.
 
 ## Design decisions

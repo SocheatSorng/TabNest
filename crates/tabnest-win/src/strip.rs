@@ -62,8 +62,8 @@ pub enum Ask {
     New,
     /// A shortcut for another tab.
     Pick(Pick),
-    /// A right-click at this point of the screen, on a tab or on the rest of the strip.
-    Menu(Option<WindowId>, i32, i32),
+    /// A right-click on a tab, at this point of the screen.
+    Menu(WindowId, i32, i32),
     /// The tab gets a window of its own.
     MoveOut(WindowId),
     /// The tab is being dragged, and the pointer is at this point of the screen.
@@ -410,7 +410,7 @@ impl Strip {
 
     /// Shows the right-click menu and waits for a choice.
     #[must_use]
-    pub fn menu(&self, tab: Option<WindowId>, x: i32, y: i32) -> Option<Ask> {
+    pub fn menu(&self, tab: WindowId, x: i32, y: i32) -> Option<Ask> {
         let alone = with(self.window, |shared| shared.view.tabs.len() == 1);
         crate::menu::choose(self.window, tab, alone, x, y)
     }
@@ -522,8 +522,8 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
         WM_RBUTTONUP => {
             let (x, y) = on_screen(window, l);
             with(window, |shared| {
-                let ask = Ask::Menu(shared.tab_at(l), x, y);
-                shared.asks.push(ask);
+                let ask = shared.tab_at(l).map(|tab| Ask::Menu(tab, x, y));
+                shared.asks.extend(ask);
             });
         }
         #[cfg(feature = "test-hooks")]

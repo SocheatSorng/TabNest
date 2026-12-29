@@ -40,10 +40,7 @@ impl Drop for Host {
             println!("TabNest ended before this: {:?}", self.0.try_wait());
         }
         // Ended normally after a failure, it still prints what happened last.
-        if std::thread::panicking()
-            && let Some((strip, _)) = strip_of(self.0.id())
-            && choose(self.0.id(), strip, 5, 'q').is_ok()
-        {
+        if std::thread::panicking() && choose_at_icon(self.0.id(), 'q').is_ok() {
             wait_for(|| self.0.try_wait().ok()?);
         }
         let _ = self.0.kill();
@@ -365,12 +362,12 @@ fn everything_stays_lined_up() {
     assert!(back.is_some(), "after a crash: {:?}, not {old:?}", places());
     soon("all buttons back", || on_taskbar() == before + 3);
 
-    // Closing the active tab hands over to its neighbour, then the menu ends it normally.
+    // Closing the active tab hands over to its neighbour, then the icon's menu ends it normally.
     let mut host = Host::start(&data, &ids);
     soon("grouped again", || host.strip_is_on(a.id) && together());
     a.close().unwrap();
     soon("the next tab takes over", || host.strip_is_on(b.id));
-    host.choose(&shortcut, 5, 'q');
+    host.choose_at_icon(&shortcut, 'q');
     assert_eq!(host.0.wait().unwrap().code(), Some(0));
     soon("the rest in their old places", || {
         [b, c].map(|w| tabs::place(w.id).unwrap()) == [old[1], old[2]]
@@ -877,6 +874,15 @@ fn shortcuts_switch_tabs_and_belong_to_them_only() {
     });
 }
 
+/// Nothing opens there. The menu is only for tabs.
+fn right_click_beside_the_tabs(host: &Host, shortcut: &Shortcut) {
+    let (left, width) = layout::plus(host.strip().unwrap().width, host.dpi());
+    let plus = u16::try_from(left + width / 2).unwrap();
+    host.click(shortcut, plus, Button::Right);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!tabnest_win::test_hooks::has_menu(host.0.id()), "a menu");
+}
+
 #[test]
 fn the_menu_moves_a_tab_out_closes_one_and_quits() {
     let com = Com::start().unwrap();
@@ -906,6 +912,9 @@ fn the_menu_moves_a_tab_out_closes_one_and_quits() {
     host.choose(&shortcut, x, '\u{1b}');
     soon("the focus is back", || focused() == ids[0]);
     assert!(host.strip_is_on(ids[0]) && ids.iter().all(|w| is_explorer(*w)));
+
+    right_click_beside_the_tabs(&host, &shortcut);
+    assert!(focused() == ids[0], "the focus moved");
 
     host.choose(&shortcut, x, 'm');
     let out = || [focused() == ids[1], in_front(ids[1]), left(ids[1]) == 100];
@@ -982,7 +991,7 @@ fn the_menu_moves_a_tab_out_closes_one_and_quits() {
     soon("a new folder still becomes a tab", || {
         host.strip_is_on(next.id) && host.on(next.id).has_tabs(2)
     });
-    host.choose(&shortcut, 15, 'q');
+    host.choose_at_icon(&shortcut, 'q');
     assert!(host.0.wait().unwrap().success());
     assert!(is_explorer(next.id), "quitting closed a folder");
 }

@@ -10,38 +10,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-/// What the menu offers for a tab, or for the rest of the strip. `None` is a line between items. A tab
-/// that is `alone` already has a window of its own.
-fn items(tab: Option<WindowId>, alone: bool) -> Vec<Option<(PCWSTR, Ask)>> {
-    let mut items = Vec::new();
-    if let Some(tab) = tab {
-        items.push(Some((w!("&Close"), Ask::Close(tab))));
-        if !alone {
-            items.push(Some((w!("&Move to its own window"), Ask::MoveOut(tab))));
-        }
-        items.push(None);
+/// What the menu offers for a tab. One that is `alone` already has a window of its own.
+fn items(tab: WindowId, alone: bool) -> Vec<(PCWSTR, Ask)> {
+    let mut items = vec![(w!("&Close"), Ask::Close(tab))];
+    if !alone {
+        items.push((w!("&Move to its own window"), Ask::MoveOut(tab)));
     }
-    items.push(Some((w!("&Quit TabNest"), Ask::Stop)));
     items
 }
 
-/// Shows the strip's menu at a point on the screen and waits for a choice. `None` if there was none.
+/// Shows a tab's menu at a point on the screen and waits for a choice. `None` if there was none.
 ///
 /// The focus goes back afterwards, but not for a tab that moves out, which gets the focus itself: two
 /// requests right after each other can overtake one another.
-pub(crate) fn choose(
-    strip: HWND,
-    tab: Option<WindowId>,
-    alone: bool,
-    x: i32,
-    y: i32,
-) -> Option<Ask> {
+pub(crate) fn choose(strip: HWND, tab: WindowId, alone: bool, x: i32, y: i32) -> Option<Ask> {
     let items = items(tab, alone);
-    let ask = |index: usize| items.get(index).copied().flatten().map(|(_, ask)| ask);
-    let shown: Vec<_> = items
-        .iter()
-        .map(|item| item.map(|(text, _)| (text, false)))
-        .collect();
+    let ask = |index: usize| items.get(index).map(|(_, ask)| *ask);
+    let shown: Vec<_> = items.iter().map(|(text, _)| Some((*text, false))).collect();
     let chosen = pick(strip, &shown, (x, y), |index| {
         !matches!(ask(index), Some(Ask::MoveOut(_)))
     });
@@ -98,18 +83,9 @@ mod tests {
     #[test]
     fn a_tabs_menu_acts_on_that_tab_only() {
         let tab = WindowId(5);
-        let asks = |tab, alone| -> Vec<Ask> {
-            items(tab, alone)
-                .into_iter()
-                .flatten()
-                .map(|i| i.1)
-                .collect()
-        };
-        assert_eq!(
-            asks(Some(tab), false),
-            [Ask::Close(tab), Ask::MoveOut(tab), Ask::Stop]
-        );
-        assert_eq!(asks(Some(tab), true), [Ask::Close(tab), Ask::Stop]);
-        assert_eq!(asks(None, false), [Ask::Stop]);
+        let asks = |alone| -> Vec<Ask> { items(tab, alone).into_iter().map(|i| i.1).collect() };
+        // Quitting is only in the menu of the icon beside the clock, where nobody clicks it by accident.
+        assert_eq!(asks(false), [Ask::Close(tab), Ask::MoveOut(tab)]);
+        assert_eq!(asks(true), [Ask::Close(tab)]);
     }
 }

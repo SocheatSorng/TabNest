@@ -53,7 +53,7 @@ administrator rights.
 | Change the order | Drag a tab. A blue line shows where it lands, and Esc cancels |
 | See two folders side by side | Drag a tab out of the strip, or right-click it, then **Move to its own window** |
 | Bring a tab back | Drag it into the other strip |
-| Stop TabNest | Right-click a tab or click the icon beside the clock, then **Quit TabNest** |
+| Stop TabNest | Click the icon beside the clock, then **Quit TabNest** |
 
 With many tabs, only the active one stays easy to read, and the **×** disappears. Point at a tab to see
 its whole name. Use a middle-click, Ctrl+W or the right-click menu to close one then.
