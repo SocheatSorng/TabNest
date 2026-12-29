@@ -40,11 +40,14 @@ const SETTLING: Duration = Duration::from_secs(1);
 /// How often to look for that answer. Only used while a window is opening or has just moved out.
 const SOON: Duration = Duration::from_millis(5);
 
-/// How long a window must keep its size before the hidden tabs line up with it again. Resizing them all at
-/// every step made it take more than twice as long with five tabs.
+/// How long a window must rest before the hidden tabs line up with it again. Following every step of a drag
+/// made them trail behind it by hundreds of pixels, and slowed it down.
 const STEADY: Duration = Duration::from_millis(300);
 /// How often to look for that.
-const WHILE_RESIZING: Duration = Duration::from_millis(50);
+const WHILE_CHANGING: Duration = Duration::from_millis(50);
+
+/// How far below the screen hidden tabs wait, so that not even a shadow shows.
+const BELOW: i32 = 100;
 
 /// How far outside its own strip a dragged tab still counts as inside, at 100% scale.
 const NEAR: i32 = 20;
@@ -97,8 +100,8 @@ pub fn run(setup: &Setup, history: &mut History) -> io::Result<()> {
     loop {
         // Everything heard is handled first and drawn once, so a fast drag can't pile up work.
         let mut stale = false;
-        let resizing = app.is_resizing();
-        let heard = watcher.wait(app.patience(resizing));
+        let changing = app.is_changing();
+        let heard = watcher.wait(app.patience(changing));
         if heard.iter().any(|(_, signal)| *signal == Signal::Focused) {
             // First, so another program gets its keys back as soon as it has the focus.
             app.claim_shortcuts();
@@ -160,8 +163,8 @@ pub fn run(setup: &Setup, history: &mut History) -> io::Result<()> {
         }
         app.care.session.keep_guard_running()?;
         // Windows doesn't report when only the order of windows changes, so also look now and then.
-        if stale || resizing || updated.elapsed() >= IDLE {
-            app.care.calm = !stale && !resizing && app.opening.is_empty();
+        if stale || changing || updated.elapsed() >= IDLE {
+            app.care.calm = !stale && !changing && app.opening.is_empty();
             for bar in &mut app.bars {
                 bar.update(&mut app.care);
             }
@@ -214,17 +217,17 @@ struct App<'a> {
 }
 
 impl App<'_> {
-    /// Whether hidden tabs still have to line up after a resize.
-    fn is_resizing(&self) -> bool {
-        self.bars.iter().any(|bar| bar.resized.is_some())
+    /// Whether hidden tabs still have to line up after a move or resize.
+    fn is_changing(&self) -> bool {
+        self.bars.iter().any(|bar| bar.changed.is_some())
     }
 
     /// How long to wait for something to happen.
-    fn patience(&self, resizing: bool) -> Duration {
+    fn patience(&self, changing: bool) -> Duration {
         if !self.opening.is_empty() || self.moved.is_some() {
             SOON
-        } else if resizing {
-            WHILE_RESIZING
+        } else if changing {
+            WHILE_CHANGING
         } else {
             IDLE
         }
@@ -811,8 +814,8 @@ struct Bar {
     space: Option<(WindowId, State, Option<Area>)>,
     /// The state the other tabs last followed.
     followed: Option<(WindowId, State)>,
-    /// When the active window last changed its size, until the others are lined up with it again.
-    resized: Option<Instant>,
+    /// When the active window last moved or changed its size, until the others line up with it again.
+    changed: Option<Instant>,
     /// When the group was last minimized.
     minimized: Option<Instant>,
     arriving: Option<Arriving>,
@@ -842,7 +845,7 @@ impl Bar {
             group,
             space: None,
             followed: None,
-            resized: None,
+            changed: None,
             minimized: None,
             arriving: None,
         })
@@ -1007,7 +1010,7 @@ impl Bar {
     fn update(&mut self, care: &mut Care) {
         let Some(active) = self.group.active() else {
             self.followed = None;
-            self.resized = None;
+            self.changed = None;
             self.hide_strip(care, "no tabs");
             return;
         };
@@ -1077,25 +1080,23 @@ impl Bar {
         space
     }
 
-    /// Keeps the stacked tabs behind the active one, so they never show at its edges. While its size
-    /// changes they only stay out of sight, and line up exactly when it is steady.
+    /// Keeps the stacked tabs exactly behind the active one, so they never show at its edges. While it
+    /// moves or changes its size they are out of sight, and line up when it rests.
     fn follow(&mut self, care: &mut Care, active: WindowId, state: State) {
         let before = self.followed.replace((active, state));
         let same = before == Some((active, state));
-        if let (Some((window, State::Normal(old))), State::Normal(now)) = (before, state)
+        if let (Some((window, State::Normal(_))), State::Normal(_)) = (before, state)
             && window == active
         {
-            if (old.width, old.height) != (now.width, now.height) {
-                self.resized = Some(Instant::now());
+            if !same {
+                self.changed = Some(Instant::now());
+                self.put_away(care);
             }
-            if self.resized.is_some_and(|when| when.elapsed() < STEADY) {
-                if !same {
-                    self.tuck(care, now);
-                }
+            if self.changed.is_some_and(|when| when.elapsed() < STEADY) {
                 return;
             }
         }
-        if self.resized.take().is_none() && same {
+        if self.changed.take().is_none() && same {
             return;
         }
         if state == State::Minimized {
@@ -1128,14 +1129,17 @@ impl Bar {
         }
     }
 
-    /// Puts hidden tabs that stick out behind the middle of the active one.
-    fn tuck(&self, care: &mut Care, front: Area) {
+    /// Moves the hidden tabs below the screen, once. They keep their size, because Explorer needs long to
+    /// draw another one.
+    fn put_away(&self, care: &mut Care) {
+        let bottom = titlebar::screen_bottom();
         for other in self.group.others() {
-            if let Some(State::Normal(back)) = titlebar::state(other)
-                && !layout::hides(front, back)
+            if let Some(State::Normal(area)) = titlebar::state(other)
+                && area.top < bottom
                 && let Ok(tab) = care.session.before_moving(other)
             {
-                tabs::move_to(&tab, layout::tucked(front));
+                let top = bottom + BELOW;
+                tabs::move_to(&tab, Area { top, ..area });
             }
         }
     }

@@ -22,9 +22,9 @@ use tabnest_win::tabs;
 use tabnest_win::test_hooks::{
     Button, Elsewhere, End, Shortcut, click_strip, drag, explorer_windows_on_taskbar, is_claimed,
     is_escape_claimed, kind, let_go, order, press_claimed, press_claimed_escape, resize,
-    screen_colours, strip_of, strips_of, tab_order, tabs_in, window_at,
+    screen_colours, shift, strip_of, strips_of, tab_order, tabs_in, window_at,
 };
-use tabnest_win::titlebar::{State, dpi, in_front as focused, room_at, state};
+use tabnest_win::titlebar::{State, dpi, in_front as focused, room_at, screen_bottom, state};
 use tabnest_win::tray::running;
 
 const T: u16 = 0x54;
@@ -1326,17 +1326,116 @@ fn drag_the_corner(active: WindowId, others: &[WindowId]) -> (Vec<u128>, usize) 
             let Some(State::Normal(front)) = state(active) else {
                 panic!("not at its normal size");
             };
-            stuck_out += usize::from(others.iter().any(|w| {
-                matches!(state(*w), Some(State::Normal(at)) if at.left < front.left
-                    || at.top < front.top
-                    || at.left + at.width > front.left + front.width
-                    || at.top + at.height > front.top + front.height)
-            }));
+            stuck_out +=
+                usize::from(others.iter().any(
+                    |w| matches!(state(*w), Some(State::Normal(at)) if overhang(front, at) > 0),
+                ));
             time
         })
         .collect();
     times.sort_unstable();
     (times, stuck_out)
+}
+
+/// How many pixels of `back` show beyond the edges of `front`. None if it is below the screen.
+fn overhang(front: Area, back: Area) -> i32 {
+    if back.top >= screen_bottom() {
+        return 0;
+    }
+    [
+        front.left - back.left,
+        front.top - back.top,
+        back.left + back.width - front.left - front.width,
+        back.top + back.height - front.top - front.height,
+    ]
+    .into_iter()
+    .max()
+    .unwrap()
+    .max(0)
+}
+
+/// Drags `active` around in 120 fast steps. Returns how long each step took in microseconds, sorted, how
+/// often another tab stuck out when looking all the time, in percent, and how far at most.
+fn drag_the_window(active: WindowId, others: &[WindowId]) -> (Vec<u128>, usize, i32) {
+    let (mut looks, mut seen, mut most) = (0, 0, 0);
+    let mut times = vec![];
+    for step in 0..120 {
+        // Round in a circle, 40 pixels at a time.
+        let angle = f64::from(step) * std::f64::consts::TAU / 40.0;
+        #[allow(clippy::cast_possible_truncation, reason = "a few hundred pixels")]
+        let at = |from: f64, part: f64| (from + 255.0 * part).round() as i32;
+        let start = Instant::now();
+        shift(active, at(300.0, angle.sin()), at(270.0, -angle.cos())).unwrap();
+        times.push(start.elapsed().as_micros());
+        // Until the next picture on the screen.
+        while start.elapsed() < Duration::from_millis(16) {
+            let Some(State::Normal(front)) = state(active) else {
+                panic!("not at its normal size");
+            };
+            let out = others.iter().filter_map(|w| match state(*w) {
+                Some(State::Normal(back)) => Some(overhang(front, back)),
+                _ => None,
+            });
+            let out = out.max().unwrap_or(0);
+            looks += 1;
+            seen += usize::from(out > 0);
+            most = most.max(out);
+            std::thread::sleep(Duration::from_micros(500));
+        }
+    }
+    times.sort_unstable();
+    (times, seen * 100 / looks, most)
+}
+
+#[test]
+fn hidden_tabs_never_trail_behind_a_dragged_window() {
+    let com = Com::start().unwrap();
+    let windows = [(); 5].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for window in &windows {
+        window.move_to(40, 40).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let show = |what: &str, (times, seen, most): &(Vec<u128>, usize, i32)| {
+        let (middle, slow, worst) = (times[60], times[108], times[119]);
+        println!("{what}: middle {middle} us, slow {slow} us, worst {worst} us");
+        println!("   a hidden tab stuck out {seen}% of the time, at most {most} px");
+    };
+    let old = ids.map(|w| tabs::place(w).unwrap());
+    let data = DataFolder::new("trail").unwrap();
+    let alone = drag_the_window(ids[0], &[]);
+    show("without TabNest", &alone);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut host = Host::start(&data, &ids);
+    let lined_up = || ids.iter().all(|w| state(*w) == state(ids[0]));
+    soon("grouped", || {
+        host.has_tabs(5) && host.strip_is_on(ids[0]) && lined_up()
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    let grouped = drag_the_window(ids[0], &ids[1..]);
+    show("five tabs", &grouped);
+    let late = soon("lined up", || lined_up() && host.strip_is_on(ids[0]));
+    println!("lined up after {late:?}");
+    // When they followed every step, it was 80% of the time, and seven times as slow.
+    assert!(grouped.1 <= 10, "hidden tabs show");
+    assert!(grouped.0[108] < alone.0[108] * 3, "dragging is slow");
+
+    // The guard has to bring them back from below the screen.
+    let away = || {
+        ids[1..]
+            .iter()
+            .all(|w| matches!(state(*w), Some(State::Normal(at)) if at.top >= screen_bottom()))
+    };
+    let mut x = 300;
+    soon("the hidden tabs are away", || {
+        x = if x == 300 { 320 } else { 300 };
+        shift(ids[0], x, 100).unwrap();
+        away()
+    });
+    host.0.kill().unwrap();
+    soon("the hidden tabs are back in their places", || {
+        (1..5).all(|n| tabs::place(ids[n]) == Some(old[n]))
+    });
 }
 
 #[test]

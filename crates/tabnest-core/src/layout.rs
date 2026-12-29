@@ -92,27 +92,6 @@ pub enum Spot {
     Plus,
 }
 
-/// Where hidden tabs wait while the user resizes the window in front of them: behind its middle, at half its
-/// size, so it can shrink a lot before they would stick out.
-#[must_use]
-pub fn tucked(front: Area) -> Area {
-    Area {
-        left: front.left + front.width / 4,
-        top: front.top + front.height / 4,
-        width: front.width / 2,
-        height: front.height / 2,
-    }
-}
-
-/// Whether nothing of `back` shows around `front`.
-#[must_use]
-pub fn hides(front: Area, back: Area) -> bool {
-    back.left >= front.left
-        && back.top >= front.top
-        && back.left + back.width <= front.left + front.width
-        && back.top + back.height <= front.top + front.height
-}
-
 /// Where a title bar is free after its icon and the small toolbar beside it. `is_empty` says whether
 /// nothing is at a distance from the window's left edge, or `None` if Explorer doesn't answer.
 ///
@@ -345,40 +324,6 @@ mod tests {
         assert_eq!(left(&[(0, 27), (237, 333)]), Some(28));
         assert_eq!(left(&[(0, 1230)]), None);
         assert_eq!(after_toolbar(1230, 96, |_| None), None);
-    }
-
-    #[test]
-    fn a_tucked_tab_stays_hidden_while_the_window_shrinks() {
-        let front = Area {
-            left: -1300,
-            top: 40,
-            width: 1201,
-            height: 641,
-        };
-        let back = tucked(front);
-        assert!(hides(front, back) && hides(front, front));
-        // From the right and bottom, then from the left and top.
-        let smaller = Area {
-            width: 910,
-            height: 490,
-            ..front
-        };
-        assert!(hides(smaller, back));
-        let moved = Area {
-            left: front.left + 290,
-            top: front.top + 150,
-            width: front.width - 290,
-            height: front.height - 150,
-        };
-        assert!(hides(moved, back));
-        assert!(!hides(back, front));
-        assert!(!hides(
-            Area {
-                width: 500,
-                ..front
-            },
-            back
-        ));
     }
 
     #[test]

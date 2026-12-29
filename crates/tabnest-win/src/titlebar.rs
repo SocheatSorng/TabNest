@@ -15,9 +15,10 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowRect,
-    GetWindowTextW, HTCAPTION, IsIconic, IsWindowVisible, IsZoomed, SMTO_ABORTIFHUNG,
-    SendMessageTimeoutW, WM_NCHITTEST, WindowFromPoint,
+    EnumChildWindows, GA_ROOT, GetAncestor, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
+    GetWindowRect, GetWindowTextW, HTCAPTION, IsIconic, IsWindowVisible, IsZoomed,
+    SM_CYVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NCHITTEST,
+    WindowFromPoint,
 };
 use windows::core::BOOL;
 
@@ -90,6 +91,15 @@ pub fn room_at(x: i32, y: i32) -> Option<Area> {
         width: room.right - room.left,
         height: room.bottom - room.top,
     })
+}
+
+/// Where the lowest display ends. Nothing below it can be seen.
+#[must_use]
+pub fn screen_bottom() -> i32 {
+    // SAFETY: only reads a number.
+    let top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    // SAFETY: only reads a number.
+    top + unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }
 }
 
 /// Whether a window is shown at all. A closing window is hidden first, a minimized one is not.
