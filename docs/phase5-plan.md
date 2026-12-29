@@ -1,6 +1,6 @@
 # Phase 5 plan: release
 
-Status: proposed on 2026-12-29, waiting for the owner's yes.
+Status: approved by the owner on 2026-12-29, with all six proposals.
 Spec: [spec.md](spec.md). Results so far: [phase4-plan.md](phase4-plan.md). Tasks are tracked in PhaseBoard,
 key TABN.
 
