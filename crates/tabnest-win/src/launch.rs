@@ -23,7 +23,7 @@ pub fn open_default_folder() -> io::Result<()> {
     open_folder(OsStr::new(default_folder(launch_setting())))
 }
 
-/// Asks Windows to open a folder, which reuses the Explorer that is already running. Starting
+/// Asks Windows to open a folder in a new window of the Explorer that is already running. Starting
 /// `explorer.exe` ourselves took almost twice as long (780 ms against 440), and if none is running, that
 /// one could become the desktop.
 ///
@@ -45,7 +45,8 @@ pub fn open_folder(folder: &OsStr) -> io::Result<()> {
             cbSize: u32::try_from(size_of::<SHELLEXECUTEINFOW>()).unwrap_or(0),
             // Finish before this thread ends, and never show an error window.
             fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-            lpVerb: w!("open"),
+            // "open" would show a window again that already has this folder, at its normal size.
+            lpVerb: w!("opennewwindow"),
             lpFile: PCWSTR(folder.as_ptr()),
             nShow: SW_SHOWNORMAL.0,
             ..Default::default()

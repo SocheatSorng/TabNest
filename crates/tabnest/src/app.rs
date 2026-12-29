@@ -736,9 +736,15 @@ impl App<'_> {
             return;
         };
         // It must not go behind the old tab even for a moment, so its order stays as it is.
+        let model = bar.model(old);
         bar.arriving = bar
-            .request_state(care, window, old, tabs::place_at)
-            .map(|wanted| (window, wanted, Instant::now()));
+            .request_state(care, window, model, tabs::place_at)
+            .map(|wanted| Arriving {
+                window,
+                wanted,
+                model,
+                since: Instant::now(),
+            });
         if let (Some(old), Some(new)) = (care.session.find(old), care.session.find(window)) {
             // A folder opened without the focus starts behind the old tab.
             tabs::put_behind(&old, &new);
@@ -788,8 +794,24 @@ struct Bar {
     followed: Option<(WindowId, State)>,
     /// When the group was last minimized.
     minimized: Option<Instant>,
-    /// A new tab on its way to the group, the state it will have there, and since when.
-    arriving: Option<(WindowId, State, Instant)>,
+    arriving: Option<Arriving>,
+}
+
+/// A new tab on its way to the group.
+#[derive(Clone, Copy)]
+struct Arriving {
+    window: WindowId,
+    /// The state it will have there.
+    wanted: State,
+    /// The tab it gets that from.
+    model: WindowId,
+    since: Instant,
+}
+
+impl Arriving {
+    fn is_on_its_way(&self, state: Option<State>) -> bool {
+        state != Some(self.wanted) && self.since.elapsed() < ARRIVING
+    }
 }
 
 impl Bar {
@@ -831,13 +853,21 @@ impl Bar {
     /// Whether the active tab is still on its way to the group. Until it is there, nothing may line
     /// up with it, or the whole group would jump to where it opened.
     fn is_arriving(&mut self, active: WindowId, state: State) -> bool {
-        let waiting = self.arriving.is_some_and(|(window, wanted, since)| {
-            window == active && wanted != state && since.elapsed() < ARRIVING
-        });
+        let waiting = self
+            .arriving
+            .is_some_and(|new| new.window == active && new.is_on_its_way(Some(state)));
         if !waiting {
             self.arriving = None;
         }
         waiting
+    }
+
+    /// The tab whose size and place count. While a new tab is on its way, its own are still those that it
+    /// opened with.
+    fn model(&self, old: WindowId) -> WindowId {
+        self.arriving
+            .filter(|new| new.window == old && new.is_on_its_way(titlebar::state(old)))
+            .map_or(old, |new| new.model)
     }
 
     fn is_minimizing(&mut self, care: &mut Care, active: WindowId) -> bool {
@@ -875,7 +905,11 @@ impl Bar {
         old: WindowId,
         place: fn(&Identity, &Identity),
     ) {
-        let Some(wanted) = self.request_state(care, new, old, place) else {
+        let model = self.model(old);
+        if model == new {
+            return;
+        }
+        let Some(wanted) = self.request_state(care, new, model, place) else {
             return;
         };
         let start = Instant::now();
@@ -902,7 +936,7 @@ impl Bar {
         }
         let tab = care.session.before_moving(new).ok()?;
         if let State::Maximized(_) = wanted {
-            tabs::maximize(&tab);
+            tabs::maximize_like(&tab, &old_id);
         } else {
             if !matches!(now, State::Normal(_)) {
                 tabs::restore(&tab);

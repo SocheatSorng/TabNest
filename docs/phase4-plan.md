@@ -74,6 +74,10 @@ Until now that only happened once, at the end.
   - A pause that didn't fully work says so and keeps trying. The other messages say what really happened.
   - The installer refuses any other folder, and doesn't start TabNest if it was run as administrator.
   - The installer's tests now list everything it may do, and prove that 21 bad scripts are refused.
+- Found by the owner in daily use on 2026-12-29: the second **+** shrank a maximized window and opened no tab.
+  Windows showed the Quick access tab again that was already there, at its normal size. **+** now always asks for a
+  new window. The tests also showed that a new tab in a maximized window took the group to the display where
+  Explorer had opened it. It now goes to the group's display, also with two new tabs in a row.
 - Still open in task 8: the owner's install, day of use and uninstall.
 
 ## Design decisions

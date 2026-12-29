@@ -683,6 +683,90 @@ fn tabs_open_and_close_until_none_is_left() {
     });
 }
 
+/// The owner's window shrank at the second **+**, because Windows showed the same window again.
+#[test]
+fn the_same_folder_opens_in_a_new_tab_every_time() {
+    const QUICK_ACCESS: &str = "shell:::{679F85CB-0220-4080-B29B-5540CC05AAB6}";
+    let com = Com::start().unwrap();
+    let on_it = || {
+        let open = tabnest_win::explorer::open_windows(&com).unwrap();
+        let shows = open
+            .into_iter()
+            .filter(|w| w.location.parsing_name.to_uppercase().contains("679F85CB"));
+        shows.map(|w| w.id).collect::<Vec<_>>()
+    };
+    assert_eq!(on_it(), [], "close your own Quick access windows first");
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("same-folder").unwrap();
+    std::fs::write(data.path().join("new-tab.txt"), QUICK_ACCESS).unwrap();
+    let first = TestWindow::open(&com).unwrap();
+    first.move_to(60, 60).unwrap();
+    let host = Host::start(&data, &[first.id]);
+    soon("a strip", || host.strip_is_on(first.id));
+    tabs::maximize(&first.identity().unwrap());
+    let is_maximized = |w: WindowId| matches!(state(w), Some(State::Maximized(_)));
+    soon("maximized", || {
+        is_maximized(first.id) && host.strip_is_on(first.id)
+    });
+    let full = state(first.id);
+
+    let mut results = vec![];
+    for count in 2..=3 {
+        host.click_plus(&shortcut);
+        std::thread::sleep(Duration::from_millis(2500));
+        let tab = focused();
+        results.push((on_it().len() + 1, host.has_tabs(count), state(tab) == full));
+        println!("{count}: {:?}, {:?}", results.last(), state(tab));
+    }
+    // Only this test's own can be open, as checked above.
+    for window in on_it() {
+        tabnest_win::test_hooks::close(window).unwrap();
+    }
+    soon("closed", || on_it().is_empty());
+    assert_eq!(results, [(2, true, true), (3, true, true)]);
+}
+
+/// Also on another display than the one where Explorer opens them, and two in a row.
+#[test]
+fn new_tabs_keep_the_window_maximized() {
+    let com = Com::start().unwrap();
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("maximized").unwrap();
+    let first = TestWindow::open(&com).unwrap();
+    first.move_to(60, 60).unwrap();
+    let host = Host::start(&data, &[first.id]);
+    soon("a strip", || host.strip_is_on(first.id));
+    tabs::maximize(&first.identity().unwrap());
+    let is_maximized = |w: WindowId| matches!(state(w), Some(State::Maximized(_)));
+    soon("maximized", || {
+        is_maximized(first.id) && host.strip_is_on(first.id)
+    });
+
+    let full = state(first.id);
+    let stays = |what: &str, tab: WindowId, count: usize| {
+        soon(what, || focused() == tab && host.has_tabs(count));
+        assert_eq!(state(tab), full, "{what}: another size or display");
+        soon("a strip on it", || host.strip_is_on(tab));
+    };
+    // Each has settled before the next one, because `new_tab` waits.
+    let second = new_tab(&com, &data, || host.click_plus(&shortcut));
+    stays("the first +", second.id, 2);
+    let third = new_tab(&com, &data, || host.click_plus(&shortcut));
+    stays("the second +", third.id, 3);
+
+    // The next one is asked for while this one is still on its way.
+    let mut last = None;
+    let fourth = new_tab(&com, &data, || {
+        host.click_plus(&shortcut);
+        soon("one more tab", || focused() != third.id);
+        last = Some(new_tab(&com, &data, || host.click_plus(&shortcut)));
+    });
+    let last = last.unwrap();
+    stays("two in a row", last.id, 5);
+    host.click_tab(&shortcut, 3, 5);
+    stays("the one before", fourth.id, 5);
+}
+
 #[test]
 fn shortcuts_switch_tabs_and_belong_to_them_only() {
     let com = Com::start().unwrap();

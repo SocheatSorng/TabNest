@@ -206,6 +206,17 @@ pub fn put_back(recorded: &Identity, to: Place) {
         };
         return;
     }
+    set_placement(recorded, to);
+}
+
+/// Shows a window maximized or minimized, with the place it returns to.
+fn set_placement(recorded: &Identity, to: Place) {
+    let Area {
+        left,
+        top,
+        width,
+        height,
+    } = to.area;
     let shown = if to.shown == Shown::Maximized {
         SW_SHOWMAXIMIZED
     } else {
@@ -241,6 +252,20 @@ pub fn minimize(recorded: &Identity) {
 
 pub fn maximize(recorded: &Identity) {
     show_as(recorded, SW_SHOWMAXIMIZED);
+}
+
+/// Maximizes `new` on the display where `old` is maximized. By itself it would fill the display it is on.
+pub fn maximize_like(new: &Identity, old: &Identity) {
+    match place(old.window) {
+        Some(to) if to.shown == Shown::Maximized && still_exists(new) && still_exists(old) => {
+            if place(new.window).is_some_and(|now| now.shown == Shown::Maximized) {
+                // Already maximized on another display, it wouldn't move.
+                restore(new);
+            }
+            set_placement(new, to);
+        }
+        _ => maximize(new),
+    }
 }
 
 /// Back to its normal size, from minimized or maximized.
