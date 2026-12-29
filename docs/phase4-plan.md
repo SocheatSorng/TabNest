@@ -1,6 +1,6 @@
 # Phase 4 plan: daily use
 
-Status: proposed on 2026-12-29, waiting for the owner's approval.
+Status: approved by the owner on 2026-12-29, with all six proposals.
 Spec: [spec.md](spec.md). Results so far: [phase3-plan.md](phase3-plan.md). Tasks are tracked in PhaseBoard,
 key TABN.
 
