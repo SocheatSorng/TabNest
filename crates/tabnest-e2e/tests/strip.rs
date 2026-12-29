@@ -780,6 +780,40 @@ fn the_cross_works_in_the_corner_of_a_maximized_window() {
     soon("no strip is left", || host.strip().is_none());
 }
 
+/// The owner had so many tabs that no × was left.
+#[test]
+fn the_active_tab_among_many_can_be_closed_with_its_cross() {
+    let com = Com::start().unwrap();
+    let windows = [(); 5].map(|()| TestWindow::open(&com).unwrap());
+    let ids = windows.each_ref().map(|w| w.id);
+    for window in &windows {
+        window.move_to(60, 60).unwrap();
+        // So narrow that five tabs are crowded.
+        resize(window.id, 520, 400).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let shortcut = Shortcut::register().unwrap();
+    let data = DataFolder::new("crowded").unwrap();
+    let host = Host::start(&data, &ids);
+    soon("grouped", || host.has_tabs(5) && host.strip_is_on(ids[0]));
+    host.click_tab(&shortcut, 0, 5);
+    soon("the first tab has the focus", || focused() == ids[0]);
+
+    // A double-click where the × of the third tab will be.
+    let end = host.tab_among(2, 5, 2).1 - 10;
+    host.click(&shortcut, end, Button::Left);
+    soon("active", || focused() == ids[2] && host.strip_is_on(ids[2]));
+    host.click(&shortcut, end, Button::Left);
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(ids.iter().all(|w| is_explorer(*w)), "a double-click closed");
+
+    host.click(&shortcut, end, Button::Left);
+    soon("its × closes it", || !is_explorer(ids[2]));
+    std::thread::sleep(Duration::from_millis(700));
+    let left = ids.iter().filter(|w| is_explorer(**w)).count();
+    assert_eq!(left, 4, "another tab closed");
+}
+
 /// The owner's window shrank at the second **+**, because Windows showed the same window again.
 #[test]
 fn the_same_folder_opens_in_a_new_tab_every_time() {

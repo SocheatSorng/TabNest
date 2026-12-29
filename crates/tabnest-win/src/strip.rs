@@ -250,12 +250,14 @@ impl Shared {
         }
     }
 
-    /// Whether this × has only just appeared under the pointer, on an emoji tab that became active.
+    /// Whether this × has only just appeared under the pointer, because its tab became active.
     fn is_new_cross(&self, index: usize) -> bool {
-        let emoji = self.view.tabs.get(index).is_some_and(|t| t.emoji.is_some());
+        let view = &self.view;
+        let places = tabs(self.width, &view.emoji(), view.active, view.dpi);
+        let comes_and_goes = places.get(index).is_some_and(|tab| tab.comes_and_goes);
         // SAFETY: reads one number.
         let double_click = Duration::from_millis(unsafe { GetDoubleClickTime() }.into());
-        emoji
+        comes_and_goes
             && self
                 .active_since
                 .is_some_and(|since| is_early(since.elapsed(), double_click))
@@ -959,6 +961,20 @@ mod tests {
         strip.active_since = Instant::now().checked_sub(Duration::from_secs(10));
         assert_eq!(strip.left(at(45, 5)), Some(Ask::Close(A)));
         assert_eq!(strip.left(at(10, 5)), Some(Ask::Show(A)));
+    }
+
+    #[test]
+    fn a_cross_that_has_just_appeared_among_many_tabs_does_nothing() {
+        let mut strip = strip();
+        strip.view.tabs = (1..=8).map(|n| named(WindowId(n), "a")).collect();
+        strip.width = 420;
+        // The first tab is active and about 100 wide, the others 41.
+        strip.active_since = Some(Instant::now());
+        assert_eq!(strip.left(at(90, 5)), Some(Ask::Show(WindowId(1))));
+        strip.active_since = Instant::now().checked_sub(Duration::from_secs(10));
+        assert_eq!(strip.left(at(90, 5)), Some(Ask::Close(WindowId(1))));
+        // The right end of the one beside it only shows that tab.
+        assert_eq!(strip.left(at(140, 5)), Some(Ask::Show(WindowId(2))));
     }
 
     #[test]

@@ -105,6 +105,9 @@ Until now that only happened once, at the end.
   and a grey window while Explorer drew it. TabNest now turns the animation off for that moment, and covers the
   new tab with Windows' live thumbnail of the old one for about 0.1 seconds. The cover is TabNest's own window, so
   it can't stay behind after a crash.
+- With many tabs no tab had a ×, because the tabs shift when another one becomes active, and a double-click could
+  then close one. The owner missed it. The active tab always has one now, with the same protection as an emoji
+  tab.
 - Still open in task 8: the owner's install, day of use and uninstall.
 
 ## Design decisions

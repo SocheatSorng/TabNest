@@ -65,7 +65,7 @@ const WIDEST_TAB: i32 = 200;
 const PLUS: i32 = 30;
 /// The × at a tab's right end.
 const CROSS: i32 = 24;
-/// Narrower tabs have no ×, so that a click on one can't close it by accident.
+/// Narrower tabs have a × only while they are active, so that a click on one can't close it by accident.
 const WITH_CROSS: i32 = 72;
 /// The active tab stays at least this wide, so its name can be read among many.
 const ACTIVE_TAB: i32 = 100;
@@ -86,6 +86,8 @@ pub struct Tab {
     pub width: i32,
     /// The left edge and width of the ×, from the tab's own left edge. `None` if tabs are too narrow.
     pub cross: Option<(i32, i32)>,
+    /// The × is there only while the tab is active, so it can appear under the pointer. See `is_early`.
+    pub comes_and_goes: bool,
 }
 
 /// What is at a point of the strip.
@@ -173,9 +175,9 @@ pub fn tabs(strip_width: i32, emoji: &[bool], active: usize, dpi: i32) -> Vec<Ta
     } else {
         (even, even)
     };
-    // Either every tab with a name has a × or none has. Tabs shift when the active one changes, so with a ×
-    // on that one only, the second half of a double-click could close a tab. Beside emoji tabs they could
-    // shift further than one × is wide, so there it takes tabs that never shift.
+    // Either every tab with a name has a × or only the active one. Tabs shift when that changes, and a click
+    // on one must never end up on the × of another. Beside emoji tabs they could shift further than one × is
+    // wide, so there it takes tabs that never shift.
     let cross = scaled(CROSS, dpi);
     let enough = if named == count {
         WITH_CROSS
@@ -189,16 +191,18 @@ pub fn tabs(strip_width: i32, emoji: &[bool], active: usize, dpi: i32) -> Vec<Ta
         .enumerate()
         .map(|(index, emoji)| {
             let is_active = index == active;
-            let (width, with_cross) = match (emoji, is_active) {
-                // The × on the active one only. `is_early` keeps the second half of a double-click off it.
-                (true, _) => (short, is_active && short == scaled(EMOJI_TAB, dpi)),
-                (false, true) => (wide, with_cross),
-                (false, false) => (narrow, with_cross),
+            let (width, always, room) = match (emoji, is_active) {
+                (true, _) => (short, false, scaled(EMOJI_TAB, dpi)),
+                (false, true) => (wide, with_cross, scaled(WITH_CROSS, dpi)),
+                (false, false) => (narrow, with_cross, scaled(WITH_CROSS, dpi)),
             };
+            // `is_early` keeps the second half of a double-click off the one on the active tab.
+            let comes_and_goes = !always && is_active && width >= room;
             let tab = Tab {
                 left,
                 width,
-                cross: with_cross.then_some((width - cross, cross)),
+                cross: (always || comes_and_goes).then_some((width - cross, cross)),
+                comes_and_goes,
             };
             left += width;
             tab
@@ -206,7 +210,7 @@ pub fn tabs(strip_width: i32, emoji: &[bool], active: usize, dpi: i32) -> Vec<Ta
         .collect()
 }
 
-/// Whether a click on an emoji tab's × comes too soon after that tab became active. The × has only just
+/// Whether a click on a × that comes and goes comes too soon after its tab became active. The × has only just
 /// appeared then, and the click was meant for the tab.
 #[must_use]
 pub fn is_early(since_active: Duration, double_click: Duration) -> bool {
@@ -474,8 +478,18 @@ mod tests {
         assert!(all.iter().all(|t| t.width == 8), "{all:?}");
     }
 
+    /// What a second click hits at once, after the first one made this tab active: the tab itself, or its own
+    /// ×, but only one that `is_early` protects. Never another tab.
+    fn is_safe(second: Option<Spot>, new: usize, tabs_then: &[Tab]) -> bool {
+        match second {
+            Some(Spot::Tab(index)) => index == new,
+            Some(Spot::Cross(index)) => index == new && tabs_then[new].comes_and_goes,
+            _ => false,
+        }
+    }
+
     #[test]
-    fn a_click_on_a_tab_never_puts_a_cross_under_the_pointer() {
+    fn a_click_on_a_tab_never_puts_an_unprotected_cross_under_the_pointer() {
         for dpi in [96, 120, 144, 192] {
             for (count, room) in (2..30).flat_map(|c| (100..1900).step_by(50).map(move |r| (c, r)))
             {
@@ -497,7 +511,11 @@ mod tests {
                                 Some(Spot::Tab(new)),
                                 "{x} {count} {room} {old} {dpi}"
                             );
-                            assert_eq!(second, first, "{x} {count} {room} {old} {dpi}");
+                            let then = tabs(area.width, &named_tabs(count), new, dpi);
+                            assert!(
+                                is_safe(second, new, &then),
+                                "{x} {count} {room} {old} {dpi}"
+                            );
                         }
                     }
                 }
@@ -510,8 +528,29 @@ mod tests {
         let width = strip(free(800), &named_tabs(20), 96).unwrap().width;
         for x in 0..plus(width, 96).0 {
             let spot = spot_at(x, width, &named_tabs(20), 4, 96);
-            assert!(!matches!(spot, Some(Spot::Cross(_))), "{x}");
+            // Only the active one is wide enough.
+            assert!(!matches!(spot, Some(Spot::Cross(tab)) if tab != 4), "{x}");
         }
+    }
+
+    /// The owner's strip had seven tabs with a name and one with an emoji, and no × at all.
+    #[test]
+    fn the_active_tab_has_a_cross_among_many() {
+        let mut emoji = named_tabs(8);
+        emoji[1] = true;
+        for emoji in [emoji, named_tabs(8), named_tabs(20)] {
+            let width = strip(free(510), &emoji, 96).unwrap().width;
+            for active in 0..emoji.len() {
+                let all = tabs(width, &emoji, active, 96);
+                for (index, tab) in all.iter().enumerate() {
+                    assert_eq!(tab.cross.is_some(), index == active, "{index} {all:?}");
+                    assert_eq!(tab.comes_and_goes, index == active);
+                }
+            }
+        }
+        // With room for all, it is always there.
+        let all = tabs(630, &named_tabs(3), 1, 96);
+        assert!(all.iter().all(|t| t.cross.is_some() && !t.comes_and_goes));
     }
 
     #[test]
@@ -601,10 +640,9 @@ mod tests {
         }
     }
 
-    /// Also between emoji tabs and others. The only × that can appear under the pointer is the one on an
-    /// emoji tab that has just become active, and `is_early` covers that.
+    /// Also between emoji tabs and others.
     #[test]
-    fn a_click_beside_emoji_tabs_never_puts_another_cross_under_the_pointer() {
+    fn a_click_beside_emoji_tabs_never_puts_an_unprotected_cross_under_the_pointer() {
         for dpi in [96, 144] {
             for (count, room) in (2..14).flat_map(|c| (150..1900).step_by(50).map(move |r| (c, r)))
             {
@@ -618,9 +656,13 @@ mod tests {
                             let end = tab.cross.map_or(tab.width, |(cross, _)| cross) - 1;
                             for x in [tab.left, tab.left + end] {
                                 let second = spot_at(x, area.width, &emoji, new, dpi);
-                                let own = emoji[new] && second == Some(Spot::Cross(new));
-                                let other = matches!(second, Some(Spot::Cross(_)));
-                                assert!(own || !other, "{x} {count} {room} {old} {new} {second:?}");
+                                let then = tabs(area.width, &emoji, new, dpi);
+                                // Another tab may come under the pointer here, but never its ×.
+                                let shows = matches!(second, Some(Spot::Tab(_)));
+                                assert!(
+                                    shows || is_safe(second, new, &then),
+                                    "{x} {count} {room} {old} {new} {second:?}"
+                                );
                             }
                         }
                     }

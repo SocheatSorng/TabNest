@@ -57,8 +57,9 @@ administrator rights.
 | Show an emoji instead of the name | Right-click the tab, then **Choose an emoji**. **Win + .** opens Windows' own list. **Remove the emoji** brings the name back |
 | Stop TabNest | Click the icon beside the clock, then **Quit TabNest** |
 
-With many tabs, only the active one stays easy to read, and the **×** disappears. Point at a tab to see
-its whole name. Use a middle-click, Ctrl+W or the right-click menu to close one then.
+With many tabs, only the active one stays easy to read, and only that one has a **×**. Point at a tab to see
+its whole name. To close another one, use a middle-click or the right-click menu. A **×** that has just appeared
+ignores a click for a moment, so that a double-click on a tab doesn't close it.
 
 A tab keeps its emoji until you close it or TabNest stops. Nothing about it is saved. Windows 10 has no pictures
 of country flags, so those show as two letters.
