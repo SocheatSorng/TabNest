@@ -79,6 +79,11 @@ If you switched TabNest off in Task Manager, under **Startup**, switch it on the
 When TabNest stops, every folder is a normal window again. The shortcuts belong to TabNest only while a
 tab has the focus.
 
+## Known limits
+
+The preview you get by pointing at the taskbar button, and the pictures in Alt+Tab, show the folder without
+its tabs. All tabs are still open.
+
 ## Contributing
 
 Install the commit checks once with `pre-commit install`. They look for leaked secrets, formatting

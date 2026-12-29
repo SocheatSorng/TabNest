@@ -87,6 +87,10 @@ Until now that only happened once, at the end.
   80% of the time, by up to 433 pixels. They followed every step. Now they move below the screen once, at their own
   size, and line up when the window has rested for 300 ms. Both are now as fast as without TabNest, and a crash
   in the middle still brings every window back.
+- The owner noticed that the taskbar's full-size preview leaves out the strip. Tried with plain test windows in
+  two programs: keeping the strip out of the glass effect left it missing there and floating over other previews.
+  A copy owned by the window showed correctly, 3 of 3 times, but only if it was made before the preview began.
+  While it exists, a frozen TabNest could hold up Explorer's input, so the owner chose to leave the preview alone.
 - Still open in task 8: the owner's install, day of use and uninstall.
 
 ## Design decisions

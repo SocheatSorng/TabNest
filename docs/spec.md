@@ -44,6 +44,9 @@ kept in one crate.
   instead was measured and rejected: Explorer redraws a hidden window from nothing, which took 193 ms
   and flashed on every switch, against 46 ms for stacking (see the [phase 1 plan](phase1-plan.md)).
   Alt+Tab lists every tab (the owner's choice, 2026-12-29). The taskbar shows one button per group.
+- **Previews:** the taskbar preview shows a window without its strip. A strip that belongs to the Explorer window
+  would show, but Windows then ties our mouse and keyboard handling to Explorer's. The owner chose to leave it
+  (2026-12-29, see the [phase 4 plan](phase4-plan.md)).
 - **Crash safety:** TabNest records which windows it changed and how they were before. A small guard
   process waits on the main one and restores every window if it ends for any reason. The next start
   also repairs anything left over.
