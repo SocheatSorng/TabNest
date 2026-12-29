@@ -1,0 +1,29 @@
+[package]
+name = "tabnest-e2e"
+description = "Tests that drive real Explorer windows, only ones they opened themselves."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Opens and closes windows on the screen, so it is never on by default.
+desktop = ["dep:tabnest-core", "dep:tabnest-win", "tabnest-win/test-hooks"]
+
+[dependencies]
+tabnest-core = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+tabnest-win = { workspace = true, optional = true }
+
+[[test]]
+name = "desktop"
+required-features = ["desktop"]
+
+[[test]]
+name = "readonly"
+required-features = ["desktop"]
+
+[lints]
+workspace = true

@@ -51,7 +51,7 @@ fn commands_in_the_guides_exist() {
 fn guides_run_the_same_checks_as_the_build_and_ci() {
     let checks = [
         "cargo fmt --all --check",
-        "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
         "cargo test --workspace --locked",
     ];
     for file in ["CLAUDE.md", "build.ps1", ".github/workflows/ci.yml"] {

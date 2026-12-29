@@ -77,10 +77,21 @@ fn compiled_program_asks_for_no_administrator_rights() {
     assert!(text.contains("PerMonitorV2"), "scaling support missing");
 }
 
+/// Closing or moving windows on request is for the desktop tests only.
+#[cfg(windows)]
+#[test]
+fn program_is_built_without_test_hooks() {
+    assert!(!tabnest_win::has_test_hooks());
+    for file in ["Cargo.toml", "crates/tabnest/Cargo.toml"] {
+        assert!(!read(file).contains("test-hooks"), "{file}");
+    }
+}
+
 #[test]
 fn unsafe_code_stays_in_the_windows_crate() {
     for file in [
         "crates/tabnest-core/src/lib.rs",
+        "crates/tabnest-e2e/src/lib.rs",
         "crates/tabnest/src/main.rs",
     ] {
         assert!(read(file).contains("#![forbid(unsafe_code)]"), "{file}");

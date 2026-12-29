@@ -44,6 +44,14 @@ name = "tabnest-core"
 version = "0.1.0"
 
 [[package]]
+name = "tabnest-e2e"
+version = "0.1.0"
+dependencies = [
+ "tabnest-core",
+ "tabnest-win",
+]
+
+[[package]]
 name = "tabnest-win"
 version = "0.1.0"
 dependencies = [

@@ -2,4 +2,15 @@
 #![cfg(windows)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod com;
+pub mod events;
+pub mod explorer;
+#[cfg(feature = "test-hooks")]
+pub mod test_hooks;
 pub mod version;
+
+/// True only in the desktop tests' build.
+#[must_use]
+pub fn has_test_hooks() -> bool {
+    cfg!(feature = "test-hooks")
+}

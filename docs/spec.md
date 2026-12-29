@@ -56,7 +56,7 @@ Run:     cargo run -p tabnest
 Build:   .\build.ps1
 Test:    cargo test --workspace
 Desktop: cargo test -p tabnest-e2e --features desktop -- --test-threads=1
-Lint:    cargo fmt --check; cargo clippy --workspace --all-targets -- -D warnings
+Lint:    cargo fmt --check; cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 Audit:   cargo deny check
 ```
 

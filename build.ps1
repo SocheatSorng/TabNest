@@ -9,7 +9,7 @@ function Invoke-Step($name, [scriptblock]$cmd) {
 }
 
 Invoke-Step 'format check' { cargo fmt --all --check }
-Invoke-Step 'clippy' { cargo clippy --workspace --all-targets --locked -- -D warnings }
+Invoke-Step 'clippy' { cargo clippy --workspace --all-targets --all-features --locked -- -D warnings }
 Invoke-Step 'tests' { cargo test --workspace --locked }
 Invoke-Step 'dependency audit' { cargo deny check }
 Invoke-Step 'release build' { cargo build --release --locked }

@@ -8,9 +8,11 @@ Intent: [docs/intent/explorer-tabs.md](docs/intent/explorer-tabs.md). Spec and p
 
 - Run: `cargo run -p tabnest`
 - Format: `cargo fmt --all --check`
-- Lint: `cargo clippy --workspace --all-targets --locked -- -D warnings`
+- Lint: `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
 - Test: `cargo test --workspace --locked`
 - One group: `cargo test -p tabnest --test safety` or `cargo test -p tabnest --test docs`
+- Desktop tests (open and close real windows, ask the owner first):
+  `cargo test -p tabnest-e2e --features desktop -- --test-threads=1`
 - Dependency audit: `cargo deny check`
 - Everything, plus a release exe: `./build.ps1`
 - Hooks: `pre-commit run --all-files`
