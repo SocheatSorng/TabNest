@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "tabnest"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "tabnest-core",
  "tabnest-win",
@@ -41,11 +41,11 @@ dependencies = [
 
 [[package]]
 name = "tabnest-core"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "tabnest-e2e"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "tabnest",
  "tabnest-core",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "tabnest-ui-harness"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "tabnest-core",
  "tabnest-win",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "tabnest-win"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "tabnest-core",
  "windows",

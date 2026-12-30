@@ -16,7 +16,7 @@ doesn't do, install it, and get their windows back if anything goes wrong.
 | 1 | Is the GitHub repo public from the first push? | Yes, with the whole history, after the privacy check in task 5. On a private repo, some of the free security checks don't run. Nothing can be downloaded until the first release |
 | 2 | Is the installer signed? | Not for 1.0.0. Windows then warns about it, and the README explains that. After the release, apply to SignPath Foundation, which signs open source projects for free but chooses which ones. Even a signed installer can bring the warning at first |
 | 3 | Where is the installer built? | On GitHub, from a version tag, with a checksum and GitHub's proof of which commit it was built from. The other way is to upload the one from this PC, but then nobody can check what is in it |
-| 4 | Straight to 1.0.0? | No. First 0.9.0, marked as a pre-release. The owner downloads and installs it like a stranger would. 1.0.0 follows when nothing serious turns up |
+| 4 | Straight to 1.0.0? | Yes, without a 0.9.0 first (changed by the owner on 2026-12-30). The release is made as a draft, so the owner can download and try it before anyone else sees it |
 | 5 | How do people report problems? | GitHub Issues, with a form that asks for the version and the steps, and warns not to post folder names. Security problems go through GitHub's private reports. The owner answers when they want to; the README promises no support |
 | 6 | May the small desktop tests run without asking each time, as in phases 1 to 4? | Yes, with the same limits: only windows the test opened, at most five, and a notice just before. The 10-tab test, every Explorer restart, and installing or uninstalling are not included |
 
@@ -34,8 +34,7 @@ can't be undone.
 | 4 | Documents for strangers | README with a picture (fake folder names), a recovery guide, `SECURITY.md`, a changelog and the license notices of the code TabNest contains, which the installer also installs. The docs test covers the new files |
 | 5 | First push | A search of all files and the history finds no personal details. The owner creates the empty repo and says yes to the push. Every workflow is green, with causes fixed and no check switched off |
 | 6 | Release workflow | A tag on `main` that matches the version builds, tests and makes the installer. The part that may publish runs none of the repo's own code. A wrong tag is refused. It names one exact Rust version and uses no cache from other runs |
-| 7 | 0.9.0, pre-release | After the owner's yes. The owner downloads it, installs it over the current version and uses it for a few days. The checksum and the proof are right |
-| 8 | 1.0.0 | After the owner's yes. The spec's success criteria are ticked off one by one |
+| 7 | 1.0.0 | After the owner's yes. The spec's success criteria are ticked off one by one. The owner installs it from the draft over the current version. The checksum and the proof are right |
 
 Afterwards: apply to SignPath, and run the desktop tests again after each major Windows 10 update.
 
@@ -65,7 +64,21 @@ Afterwards: apply to SignPath, and run the desktop tests again after each major 
 - Task 5, first push, on 2026-12-30: the repo is public, and CI, Security and CodeQL pass on `main`.
 
 - Task 6, release workflow, on 2026-12-30: written, and explained in [releasing.md](releasing.md). It makes only a draft,
-  which the owner publishes on GitHub. It hasn't run on GitHub yet.
+  which the owner publishes on GitHub. A trial run on GitHub built the installer. The proof and the draft only run
+  with a real tag.
+
+## Ready for 1.0.0?
+
+The spec's success criteria, on 2026-12-30:
+
+| Criterion | State |
+|---|---|
+| Every version 1 feature works on Windows 10 22H2 | Yes: each has a desktop test, and the owner has used it |
+| The small desktop tests pass on the release build | Yes, on 2026-12-29. Only the icon and the version number changed in the program since |
+| Idle use with 10 tabs | Yes: 0.00% of one core and 30 MB |
+| Pausing, quitting and crashing leave normal windows | Yes: tested |
+| Updating while TabNest runs, and uninstalling | **Open:** the owner tries both with the finished installer |
+| The security review has no open must-fix items | Yes: all seven findings are fixed |
 
 ## What the recovery guide answers
 
@@ -81,7 +94,7 @@ Each step is tried on real windows that a test opened, or by the owner, before i
 
 - Creates the GitHub repo, and switches on private security reports and Dependabot alerts.
 - Signs in for the push, if Windows asks.
-- Says yes to the first push, to 0.9.0 and to 1.0.0, each time separately.
+- Says yes to the first push and to 1.0.0, each time separately. Publishes the draft.
 - Runs every installer and uninstaller.
 
 ## Risks
@@ -92,7 +105,7 @@ Each step is tried on real windows that a test opened, or by the owner, before i
 | Inno Setup may be missing on GitHub's machines | The release workflow installs one exact version and checks its checksum |
 | People don't trust an unsigned program that moves their windows | Say plainly what it does, show the source, the checksum and the proof of the build |
 | A personal detail becomes public | Search files and history before the first push. All commits already use GitHub's no-reply address |
-| Someone's Explorer looks different: other language, scaling or add-ons | The pre-release comes first. The report form asks for these. **Known limits** says what was tested |
+| Someone's Explorer looks different: other language, scaling or add-ons | The report form asks for these. **Known limits** says what was tested |
 | A bad release | Publish a fixed version, and mark the old one. The installer updates over any older version |
 
 Not in this phase: automatic updates, the winget store, Windows 11 and the intent's "Later" list.

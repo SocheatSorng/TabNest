@@ -4,44 +4,28 @@ Windows 11-style tabs for the real Windows 10 File Explorer.
 
 ![The tabs in light and dark mode, one of them with an emoji](docs/tabs.png)
 
-**Status: early development.** Tabs open, close, switch and can be dragged, and folders you open become
-tabs. An icon beside the clock pauses it and holds the settings. There is no public release yet. The plan is in the [spec](docs/spec.md).
+Every folder window becomes a tab in one window, and folders you open join it. Each tab is still a real Explorer
+window, so everything in it works as before. If TabNest stops, for whatever reason, your folders are normal windows
+again.
 
-## What it will do
+**[Download TabNest](https://github.com/SocheatSorng/TabNest/releases/latest)** for Windows 10 22H2 (build 19045),
+64-bit. It refuses other versions of Windows. It's free and open source.
 
-- Put a tab strip on File Explorer, with **+**, close, switch and drag.
-- Open new folders as tabs in the window you already have.
-- Stay outside Explorer: it runs as its own program, needs no administrator rights, and makes no
-  network connections.
-
-## Requirements
-
-Windows 10 22H2 (build 19045), 64-bit. Other versions are refused.
-
-To build it you also need [Rust](https://rustup.rs) (stable), the Visual Studio 2022 C++ build tools,
-[cargo-deny](https://github.com/EmbarkStudios/cargo-deny), and
-[Inno Setup 6](https://jrsoftware.org/isinfo.php) for the installer.
-
-## Run, test and build
-
-In your project folder:
-
-| Task | Command |
-|---|---|
-| Run it. The folders that are open become tabs | `cargo run -p tabnest` |
-| Stop it from a terminal | `cargo run -p tabnest -- quit` |
-| Test | `cargo test --workspace --locked` |
-| Everything, plus the program and its installer in `dist\` | `.\build.ps1` |
+- It runs as its own program and loads nothing into Explorer.
+- It needs no administrator rights and makes no network connections.
+- It changes no Windows files, and uninstalling removes everything it made.
 
 ## Install, update and uninstall
 
-Run `TabNest-<version>-setup.exe` from `dist\`. It installs TabNest for your account only and doesn't ask for
-administrator rights.
+Download `TabNest-<version>-setup.exe` and run it. It installs TabNest for your account only.
 
-- **Windows may warn you** that it protected your PC, because the installer isn't signed. If you built it
-  yourself, choose **More info**, then **Run anyway**.
+- **Windows may warn you** that it protected your PC, because the installer isn't signed. If you downloaded it from
+  this project's page, choose **More info**, then **Run anyway**.
+- **To check the download**, run `Get-FileHash .\TabNest-<version>-setup.exe` in PowerShell, in the folder where it is.
+  It must show the same code as `SHA256SUMS.txt` on the download page. GitHub builds the installer from the source
+  code here, and keeps a [signed proof](https://github.com/SocheatSorng/TabNest/attestations) of that.
 - **To update**, run the newer installer. It asks a running TabNest to quit first, so your folders become
-  normal windows. Your settings stay.
+  normal windows. Your settings stay. TabNest never looks for updates by itself.
 - **To uninstall**, use **Apps & features** in Windows Settings. It asks TabNest to quit in the same way, then
   removes the program, its settings and the startup value.
 
@@ -100,11 +84,28 @@ its tabs. All tabs are still open.
 Tested on one PC with two displays, on Windows 10 22H2 in English. Other languages and programs that change
 Explorer may behave differently.
 
+Every tab uses as much memory in Explorer as a window of its own, about 16 MB. TabNest itself uses about 30 MB.
+
 ## If something goes wrong
 
 The [recovery guide](docs/recovery.md) brings back a missing folder window, and says how to remove everything by
 hand. To report a security problem, see [SECURITY.md](SECURITY.md). What changed is in the
 [changelog](CHANGELOG.md).
+
+## Build it yourself
+
+You need [Rust](https://rustup.rs) (stable), the Visual Studio 2022 C++ build tools,
+[cargo-deny](https://github.com/EmbarkStudios/cargo-deny), and [Inno Setup 6](https://jrsoftware.org/isinfo.php) for
+the installer. How it works and why is in the [spec](docs/spec.md).
+
+In your project folder:
+
+| Task | Command |
+|---|---|
+| Run it. The folders that are open become tabs | `cargo run -p tabnest` |
+| Stop it from a terminal | `cargo run -p tabnest -- quit` |
+| Test | `cargo test --workspace --locked` |
+| Everything, plus the program and its installer in `dist\` | `.\build.ps1` |
 
 ## Contributing
 

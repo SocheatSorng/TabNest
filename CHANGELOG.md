@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 1.0.0 (2026-12-30)
 
 The first version, for Windows 10 22H2.
 

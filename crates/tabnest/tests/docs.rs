@@ -160,6 +160,13 @@ fn the_recovery_guide_quotes_real_messages_and_places() {
     }
 }
 
+/// Also after a release: a new version needs its own heading.
+#[test]
+fn the_changelog_describes_this_version() {
+    let heading = format!("\n## {} (", env!("CARGO_PKG_VERSION"));
+    assert!(read("CHANGELOG.md").contains(&heading), "{heading}");
+}
+
 #[test]
 fn readme_names_the_supported_windows_build() {
     let build = tabnest_core::support::SUPPORTED_BUILD.to_string();

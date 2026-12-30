@@ -165,7 +165,8 @@ These numbers are starting targets. Phase 1 may show they need changing, and tha
 
 ## Out of scope (deferred)
 
-- Reopen a closed tab, restore tabs after a restart, duplicate a tab: need saved history.
+- Restore tabs after a restart, duplicate a tab: need saved history. (Reopening a closed tab was added in phase 4,
+  from memory only.)
 - Drop files onto a tab: harder from outside Explorer.
 - Middle-click a folder to open it in a new tab: would need a mouse hook, which V1 forbids.
 - Pinned tabs, groups and colours: not needed for daily use.
