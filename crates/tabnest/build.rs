@@ -34,10 +34,10 @@ fn resources() -> Vec<u8> {
     // Such a file starts with an empty entry.
     let mut file = resource(0, 0, &[]);
     let images = icon::images();
-    let mut list = icon::list_start(&images).to_vec();
+    let mut list = icon::list_start().to_vec();
     for (number, image) in (1u16..).zip(&images) {
-        file.extend(resource(ICON, number, &image.bytes));
-        list.extend(image.entry());
+        file.extend(resource(ICON, number, image.bytes));
+        list.extend(image.entry);
         list.extend(number.to_le_bytes());
     }
     file.extend(resource(ICON_LIST, 1, &list));

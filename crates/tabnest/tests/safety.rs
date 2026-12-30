@@ -117,6 +117,22 @@ fn compiled_program_loads_dlls_only_from_windows_itself() {
     assert_eq!(exe::Exe::new().load_flags(), SYSTEM32);
 }
 
+/// The installer uses the same file, so both look the same.
+#[cfg(windows)]
+#[test]
+fn compiled_program_has_the_icon_in_every_size() {
+    // The list of pictures only exists in the exe's resources, not in the copy for the taskbar.
+    let mut list = tabnest_core::icon::list_start().to_vec();
+    let images = tabnest_core::icon::images();
+    for (number, image) in (1u16..).zip(&images) {
+        list.extend(image.entry);
+        list.extend(number.to_le_bytes());
+    }
+    let exe = exe::bytes();
+    let has = |wanted: &[u8]| exe.windows(wanted.len()).any(|part| part == wanted);
+    assert!(images.len() == 8 && has(&list));
+}
+
 /// Only for the exe that is given to others: `build.ps1` and CI name it.
 #[cfg(windows)]
 #[test]

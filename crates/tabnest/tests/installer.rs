@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{read, root};
+use common::read;
 
 const SCRIPT: &str = "installer/tabnest.iss";
 
@@ -343,11 +343,4 @@ fn it_accepts_the_same_windows_version_as_the_program() {
     let script = read(SCRIPT);
     assert!(script.contains(&format!("\nMinVersion=10.0.{build}\n")));
     assert!(script.contains(&format!("\nOnlyBelowVersion=10.0.{}\n", build + 1)));
-}
-
-/// `tools/ui-harness` draws it. Copy `out/tabnest.ico` here if the icon changes.
-#[test]
-fn its_icon_is_the_programs_icon() {
-    let icon = std::fs::read(root().join("installer/tabnest.ico")).unwrap();
-    assert!(icon == tabnest_core::icon::file(), "copy the new one");
 }
