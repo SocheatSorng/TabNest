@@ -2,10 +2,11 @@
 # first. It changes nothing else.
 param(
     [Parameter(Mandatory = $true)][string]$Tag,
-    [Parameter(Mandatory = $true)][string]$Notes,
-    [string]$Folder = (Split-Path $PSScriptRoot)
+    [Parameter(Mandatory = $true)][string]$Notes
 )
 $ErrorActionPreference = 'Stop'
+# Not as a default above: Windows PowerShell doesn't know its own place there yet.
+$Folder = Split-Path $PSScriptRoot
 
 function Deny-Release($why) {
     Write-Host "Refused: $why"

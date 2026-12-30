@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{read, repo_files, root};
+use common::{read, repo_files};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -107,6 +107,10 @@ impl Repo {
         let manifest = format!("[workspace.package]\nversion = \"{version}\"\n");
         std::fs::write(repo.0.join("Cargo.toml"), manifest).unwrap();
         std::fs::write(repo.0.join("CHANGELOG.md"), changelog).unwrap();
+        // Beside the code, like the real one, because it finds the code from its own place.
+        std::fs::create_dir(repo.0.join("tools")).unwrap();
+        let script = read("tools/check-release.ps1");
+        std::fs::write(repo.0.join("tools/check-release.ps1"), script).unwrap();
         repo.git(&["init", "-q"]);
         repo.commit();
         repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -134,10 +138,8 @@ impl Repo {
         let notes = self.0.join("notes.md");
         let done = Command::new("powershell")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(root().join("tools/check-release.ps1"))
-            .args(["-Tag", tag, "-Folder"])
-            .arg(&self.0)
-            .arg("-Notes")
+            .arg(self.0.join("tools/check-release.ps1"))
+            .args(["-Tag", tag, "-Notes"])
             .arg(&notes)
             .output()
             .unwrap();
