@@ -58,4 +58,5 @@ Only if uninstalling doesn't work. Quit TabNest first, so that every window is b
    - In `Explorer\StartupApproved\Run`, the value `TabNest`
    - In `Uninstall`, the key `{6E1B7C52-3D0A-4B8E-9C47-52B1D7A0F3E9}_is1`
 
-That is everything TabNest and its installer make.
+That is everything TabNest and its installer make. After uninstalling, a copy of the uninstaller may stay in
+`%TEMP%`, in a folder whose name starts with `is-` and ends with `-uninstall.tmp`. You can delete that too.

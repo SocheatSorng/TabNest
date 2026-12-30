@@ -77,7 +77,7 @@ The spec's success criteria, on 2026-12-30:
 | The small desktop tests pass on the release build | Yes, on 2026-12-29. Only the icon and the version number changed in the program since |
 | Idle use with 10 tabs | Yes: 0.00% of one core and 30 MB |
 | Pausing, quitting and crashing leave normal windows | Yes: tested |
-| Updating while TabNest runs, and uninstalling | **Open:** the owner tries both with the finished installer |
+| Updating while TabNest runs, and uninstalling | Yes: the owner did both with the installer from the draft. Compared with a snapshot from before the first installation, nothing of TabNest was left in the registry, the Start menu or its folders. Inno Setup left its own copy of the uninstaller (4 MB) in the temporary folder |
 | The security review has no open must-fix items | Yes: all seven findings are fixed |
 
 ## What the recovery guide answers
