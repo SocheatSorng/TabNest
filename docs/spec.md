@@ -145,7 +145,8 @@ These numbers are starting targets. Phase 1 may show they need changing, and tha
 ## Success criteria for V1
 
 - Every feature in the "Version 1" column of the intent works on Windows 10 22H2.
-- The phase 1 gate still passes on the release build.
+- The small desktop tests for switching, opening and crashes pass on the release build. The gate's 100 tries were run
+  in phase 1 and aren't repeated (the owner's decision on 2026-12-30).
 - Idle CPU use averages below 0.5%, and memory stays below 60 MB with 10 tabs, not counting Explorer. (The
   owner's choice on 2026-12-29: about ten is normal use. 20 tabs passed in phase 3.)
 - Pausing, quitting, crashing and uninstalling all leave normal Explorer windows.
