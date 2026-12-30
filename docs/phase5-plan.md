@@ -58,6 +58,10 @@ Afterwards: apply to SignPath, and run the desktop tests again after each major 
   now tries again. And with **+** clicked twice within a quarter of a second, Explorer sometimes shows the later
   window first. Both tabs show the same folder, so that test now accepts either order.
 
+- Task 2, second part, on 2026-12-30: the 10-tab test passes. A click switches tabs in 21 to 22 ms, and Ctrl+Tab in
+  63 ms (middle) to 84 ms (longest). While idle, TabNest and its guard measured 0.00% of one core and use 30 MB. Each
+  tab costs Explorer about 16 MB. After a crash, every window had its taskbar button again within 525 ms.
+
 ## What the recovery guide answers
 
 - A folder window is missing, or lies outside the screen.
