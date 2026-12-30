@@ -62,6 +62,11 @@ Afterwards: apply to SignPath, and run the desktop tests again after each major 
   63 ms (middle) to 84 ms (longest). While idle, TabNest and its guard measured 0.00% of one core and use 30 MB. Each
   tab costs Explorer about 16 MB. After a crash, every window had its taskbar button again within 525 ms.
 
+- Task 5, first push, on 2026-12-30: the repo is public, and CI, Security and CodeQL pass on `main`.
+
+- Task 6, release workflow, on 2026-12-30: written, and explained in [releasing.md](releasing.md). It makes only a draft,
+  which the owner publishes on GitHub. It hasn't run on GitHub yet.
+
 ## What the recovery guide answers
 
 - A folder window is missing, or lies outside the screen.
